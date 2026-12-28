@@ -105,7 +105,7 @@ p <- ggplot(tidy(audit), aes(variable, fraction_missing)) +
   labs(x = NULL, y = "Fraction missing",
        title = "Missingness audit (planted leak is blocking, not plotted)") +
   theme_smf_pub()
-ggsave("figs/fig01-audit.png", p, width = 7, height = 4.2, dpi = 200)
+ggsave("figs/fig01-audit.png", p, width = 7, height = 4.2, dpi = 600)
 cat("EXAMPLE_OK 1\n")
 ```
 
@@ -154,7 +154,7 @@ fit <- smf_fit_experiment(spec, d)   # preprocessing learned on training rows on
 print(tidy(fit))                     # held-out metrics (n = 48)
 p <- autoplot(fit)                   # observed vs predicted, identity line
 cat(attr(p, "smf_alt_text"), "\n")
-ggsave("figs/fig02-experiment.png", p, width = 7, height = 4.6, dpi = 200)
+ggsave("figs/fig02-experiment.png", p, width = 7, height = 4.6, dpi = 600)
 cat("EXAMPLE_OK 2\n")
 ```
 
@@ -193,7 +193,7 @@ print(tidy(boot)[, c("statistic", "estimate", "boot_se", "mcse_mean",
                      "lower", "upper", "level", "B_success", "B_failed")])
 p <- autoplot(boot)
 cat(attr(p, "smf_alt_text"), "\n")
-ggsave("figs/fig03-bootstrap.png", p, width = 7, height = 4.6, dpi = 200)
+ggsave("figs/fig03-bootstrap.png", p, width = 7, height = 4.6, dpi = 600)
 cat("EXAMPLE_OK 3\n")
 ```
 
@@ -237,7 +237,7 @@ p <- ggplot(rel, aes(mean_probability, observed_frequency,
   labs(x = "Mean forecast probability (PAV block)", y = "Observed frequency",
        title = "CORP reliability blocks: shrunk vs true probabilities") +
   theme_smf_pub()
-ggsave("figs/fig04-calibration.png", p, width = 7, height = 4.6, dpi = 200)
+ggsave("figs/fig04-calibration.png", p, width = 7, height = 4.6, dpi = 600)
 cat("EXAMPLE_OK 4\n")
 ```
 
@@ -283,7 +283,7 @@ p <- ggplot(plot_df, aes(mu, y, colour = covered)) +
   labs(x = "Point prediction", y = "Observed y",
        title = "Split-conformal 90% intervals (100 of 600 test points)") +
   theme_smf_pub()
-ggsave("figs/fig05-conformal.png", p, width = 7, height = 4.6, dpi = 200)
+ggsave("figs/fig05-conformal.png", p, width = 7, height = 4.6, dpi = 600)
 cat("EXAMPLE_OK 5\n")
 ```
 
@@ -329,7 +329,7 @@ p <- ggplot(eff, aes(median, variable)) +
   labs(x = "Posterior median with 95% HDI", y = NULL,
        title = "Conjugate Bayesian linear model (truth: 1, 1.7, sigma 1.2)") +
   theme_smf_pub()
-ggsave("figs/fig06-bayes.png", p, width = 7, height = 4.2, dpi = 200)
+ggsave("figs/fig06-bayes.png", p, width = 7, height = 4.2, dpi = 600)
 cat("EXAMPLE_OK 6\n")
 ```
 
@@ -377,7 +377,7 @@ p <- ggplot(ale, aes(value, effect)) +
   labs(x = "Nitrogen (bin centre)", y = "ALE effect on predicted yield",
        title = "Accumulated local effects: nitrogen (associational, not causal)") +
   theme_smf_pub()
-ggsave("figs/fig07-explain.png", p, width = 7, height = 4.6, dpi = 200)
+ggsave("figs/fig07-explain.png", p, width = 7, height = 4.6, dpi = 600)
 cat("EXAMPLE_OK 7\n")
 ```
 
@@ -431,7 +431,7 @@ p <- ggplot(aoa, aes(distance_ratio, fill = subset)) +
   labs(x = "Nearest-neighbour distance / applicability threshold", y = "Count",
        title = "Applicability domain: shifted points cross the threshold") +
   theme_smf_pub()
-ggsave("figs/fig08-applicability.png", p, width = 7, height = 4.6, dpi = 200)
+ggsave("figs/fig08-applicability.png", p, width = 7, height = 4.6, dpi = 600)
 cat("EXAMPLE_OK 8\n")
 ```
 
