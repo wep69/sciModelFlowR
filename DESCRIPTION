@@ -1,7 +1,7 @@
 Package: sciModelFlowR
 Type: Package
 Title: Design-Aware Scientific Modeling Workflows
-Version: 1.0.2
+Version: 1.1.0
 Authors@R: c(
     person("Walter Esfrain", "Pereira", email = "walterufpb@yahoo.com.br",
            role = c("aut", "cre", "cph"),
@@ -26,6 +26,9 @@ Language: en-US
 Depends: R (>= 4.2.0)
 Imports:
     S7 (>= 0.2.2),
+    ggplot2 (>= 4.0.5),
+    tibble,
+    tinytable,
     cli,
     digest,
     jsonlite,
@@ -37,9 +40,7 @@ Imports:
 Suggests:
     covr,
     devtools,
-    tibble,
     vctrs,
-    ggplot2,
     knitr,
     pkgdown,
     quarto,

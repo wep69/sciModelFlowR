@@ -20,12 +20,76 @@
   jsonlite::fromJSON(file, simplifyVector=FALSE, simplifyDataFrame=FALSE, simplifyMatrix=FALSE)
 }
 
+# --- Path confinement (shared with bundle persistence) -----------------------
+# Names that come from metadata (experiment, run id, artifact name, checksum
+# entries) must never escape the directory they belong to. Validation is
+# lexical first (normalizePath(mustWork=FALSE) resolves neither ".." nor
+# symlinks), then canonical for paths that already exist.
+
+.smf_path_abort <- function(what, value) {
+  .smf_abort("PATH_TRAVERSAL_REJECTED",
+    paste0("Invalid ", what, " '", value, "': path components must stay inside their parent directory (no absolute paths, '..', or separators where a single name is required)."),
+    evidence=list(what=what, value=value), class="smf_security_error")
+}
+
+# A single path component: an experiment name or a run id.
+.smf_single_component <- function(x, what) {
+  x <- .smf_scalar_chr(x, what)
+  if (!nzchar(x) || x %in% c(".", "..") || grepl("[/\\\\:*?\"<>|]", x) ||
+      grepl("[[:cntrl:]]", x) || grepl("^[ .]|[ .]$", x)) .smf_path_abort(what, x)
+  x
+}
+
+# A relative subpath (artifact names may nest, e.g. "figures/plot.png"):
+# every component must be a plain name, so the result is confined by
+# construction. Backslash is treated as a separator (Windows) and rejected
+# inside components, as are absolute/drive prefixes.
+.smf_relative_subpath <- function(x, what) {
+  x <- .smf_scalar_chr(x, what)
+  if (!nzchar(x) || grepl("\\\\", x) || grepl("^/", x) || grepl("^[A-Za-z]:", x) ||
+      grepl("[[:cntrl:]]", x)) .smf_path_abort(what, x)
+  parts <- strsplit(x, "/", fixed=TRUE)[[1]]
+  if (any(!nzchar(parts)) || any(parts %in% c(".", ".."))) .smf_path_abort(what, x)
+  paste(parts, collapse="/")
+}
+
+# Canonical prefix check for an existing path: TRUE iff `path` is `root`
+# itself or lives under it after resolving symlinks on both sides.
+.smf_path_within <- function(path, root) {
+  p <- normalizePath(path, winslash="/", mustWork=TRUE)
+  r <- normalizePath(root, winslash="/", mustWork=TRUE)
+  identical(p, r) || startsWith(p, paste0(r, "/"))
+}
+
+.smf_assert_within <- function(path, root, what) {
+  if (!.smf_path_within(path, root)) .smf_path_abort(what, path)
+  invisible(path)
+}
+
+# Refuse to write through a symlink planted where a regular file is expected
+# (append/copy would follow it outside the run/bundle directory).
+# Sys.readlink() returns NA for a nonexistent path and "" for a regular file.
+.smf_is_symlink <- function(file) {
+  link <- Sys.readlink(file)
+  length(link) > 0L && !is.na(link) && nzchar(link)
+}
+
+.smf_assert_not_symlink <- function(file, what) {
+  if (.smf_is_symlink(file)) .smf_path_abort(what, file)
+  invisible(file)
+}
+
 #' Create a tracking specification
 #' @export
 smf_tracking_spec <- function(provider=c("local","none","mlflow"), uri=character(), experiment="default",
                               tags=list(), artifact_mode=c("copy","reference"), parameters=list()) {
   provider <- match.arg(provider); artifact_mode <- match.arg(artifact_mode)
-  TrackingSpec(provider=provider, uri=.smf_chr(uri), experiment=.smf_scalar_chr(experiment,"experiment"),
+  experiment <- .smf_scalar_chr(experiment,"experiment")
+  # For the local provider the experiment name becomes a directory under the
+  # tracker root, so it must be a single confined component. Other providers
+  # (MLflow) keep their own naming rules.
+  if (provider=="local") experiment <- .smf_single_component(experiment, "experiment")
+  TrackingSpec(provider=provider, uri=.smf_chr(uri), experiment=experiment,
     tags=tags, artifact_mode=artifact_mode, parameters=parameters)
 }
 
@@ -42,7 +106,23 @@ smf_tracker_mlflow <- function(uri=character(), experiment="default", tags=list(
   smf_tracking_spec("mlflow", uri=.smf_chr(uri), experiment=experiment, tags=tags)
 }
 
-.smf_local_run_dir <- function(tracker, run_id) file.path(tracker@uri[[1]], tracker@experiment, run_id)
+.smf_local_experiment_dir <- function(tracker) {
+  # Re-validate even if the spec object was built directly, bypassing
+  # smf_tracking_spec(): the experiment name is a directory component.
+  experiment <- .smf_single_component(tracker@experiment, "experiment")
+  root <- tracker@uri[[1]]
+  d <- file.path(root, experiment)
+  if (dir.exists(d)) .smf_assert_within(d, root, "experiment directory")
+  d
+}
+
+.smf_local_run_dir <- function(tracker, run_id) {
+  run_id <- .smf_single_component(run_id, "run_id")
+  experiment_dir <- .smf_local_experiment_dir(tracker)
+  d <- file.path(experiment_dir, run_id)
+  if (dir.exists(d)) .smf_assert_within(d, experiment_dir, "run directory")
+  d
+}
 
 .smf_local_run_record <- function(run) list(
   provider=run@provider, run_id=run@run_id, external_id=run@external_id,
@@ -64,6 +144,7 @@ smf_start_run <- function(tracker, run_name=character(), tags=list(), resume_run
     id <- if(length(resume_run_id)) as.character(resume_run_id[[1]]) else .smf_new_run_id()
     d <- .smf_local_run_dir(tracker,id); record_file <- file.path(d,"run.json")
     if (length(resume_run_id)) {
+      .smf_assert_not_symlink(record_file, "run record")
       old <- .smf_read_json_list(record_file)
       if (is.null(old)) .smf_abort("TRACK_RUN_NOT_FOUND", paste0("Run '", id, "' is not present in the local tracker."), class="smf_tracking_error")
       if (identical(old$status,"finished")) .smf_abort("TRACK_RUN_FINISHED", "Finished runs cannot be resumed as mutable runs.", class="smf_tracking_error")
@@ -93,7 +174,9 @@ smf_log_metric <- function(run, key, value, step=0L, timestamp=NULL) {
   if (run@provider=="mlflow") { mlflow::mlflow_log_metric(key,value,step=as.integer(step),run_id=run@external_id); return(invisible(run)) }
   rec <- list(key=key,value=value,step=as.integer(step),timestamp=timestamp %||% .smf_now())
   line <- jsonlite::toJSON(rec,auto_unbox=TRUE,null="null",digits=NA)
-  cat(as.character(line),"\n",file=file.path(run@path,"metrics.ndjson"),append=TRUE,sep="")
+  metrics_file <- file.path(run@path,"metrics.ndjson")
+  .smf_assert_not_symlink(metrics_file, "metrics file")
+  cat(as.character(line),"\n",file=metrics_file,append=TRUE,sep="")
   invisible(run)
 }
 
@@ -118,7 +201,15 @@ smf_log_artifact <- function(run, file, name=basename(file)) {
   if(!file.exists(file)) cli::cli_abort("Artifact file does not exist.")
   if(run@provider=="none") return(invisible(run))
   if(run@provider=="mlflow") { mlflow::mlflow_log_artifact(file,run_id=run@external_id); return(invisible(run)) }
-  dest <- file.path(run@path,"artifacts",.smf_scalar_chr(name,"name")); dir.create(dirname(dest),recursive=TRUE,showWarnings=FALSE)
+  # `name` may nest ("figures/plot.png") but every component is a plain name,
+  # so the destination cannot escape artifacts/; a planted symlink at the
+  # destination or in its parent chain is refused instead of followed.
+  rel <- .smf_relative_subpath(name,"name")
+  artifacts_dir <- file.path(run@path,"artifacts")
+  dest <- file.path(artifacts_dir,rel); dir.create(dirname(dest),recursive=TRUE,showWarnings=FALSE)
+  .smf_assert_not_symlink(artifacts_dir, "artifacts directory")
+  .smf_assert_within(dirname(dest), run@path, "artifact directory")
+  .smf_assert_not_symlink(dest, "artifact destination")
   if(!file.copy(file,dest,overwrite=TRUE)) .smf_abort("TRACK_ARTIFACT_COPY_FAILED","Could not copy artifact into local tracker.",class="smf_tracking_error")
   invisible(dest)
 }
@@ -157,8 +248,12 @@ smf_end_run <- function(run, status=c("finished","failed","interrupted"), messag
 #' @export
 smf_list_runs <- function(tracker) {
   if(!S7::S7_inherits(tracker,TrackingSpec) || tracker@provider!="local") cli::cli_abort("smf_list_runs() currently requires a local tracker.")
-  root <- file.path(tracker@uri[[1]],tracker@experiment); if(!dir.exists(root)) return(data.frame())
+  root <- .smf_local_experiment_dir(tracker); if(!dir.exists(root)) return(data.frame())
   dirs <- list.dirs(root,recursive=FALSE,full.names=TRUE)
+  # Skip planted symlinks: only run directories really inside the experiment
+  # directory, with a regular run.json, are listed.
+  dirs <- dirs[vapply(dirs,function(d) .smf_path_within(d,root) &&
+    !.smf_is_symlink(file.path(d,"run.json")),logical(1))]
   rows <- lapply(dirs,function(d){x<-.smf_read_json_list(file.path(d,"run.json")); if(is.null(x))return(NULL); data.frame(run_id=x$run_id,status=x$status,started_at=x$started_at,ended_at=x$ended_at %||% "",path=d,stringsAsFactors=FALSE)})
   rows <- Filter(Negate(is.null),rows); if(!length(rows)) data.frame() else do.call(rbind,rows)
 }
@@ -167,7 +262,9 @@ smf_list_runs <- function(tracker) {
 #' @export
 smf_get_run <- function(tracker, run_id) {
   if(!S7::S7_inherits(tracker,TrackingSpec) || tracker@provider!="local") cli::cli_abort("smf_get_run() currently requires a local tracker.")
-  d <- .smf_local_run_dir(tracker,.smf_scalar_chr(run_id,"run_id")); x <- .smf_read_json_list(file.path(d,"run.json"))
+  d <- .smf_local_run_dir(tracker,run_id)
+  .smf_assert_not_symlink(file.path(d,"run.json"), "run record")
+  x <- .smf_read_json_list(file.path(d,"run.json"))
   if(is.null(x)) .smf_abort("TRACK_RUN_NOT_FOUND","Tracked run was not found.",class="smf_tracking_error")
   TrackerRun(provider=x$provider,run_id=x$run_id,external_id=.smf_chr(x$external_id),experiment=x$experiment,path=d,status=x$status,started_at=x$started_at,ended_at=.smf_chr(x$ended_at),tags=x$tags %||% list(),metadata=x$metadata %||% list())
 }

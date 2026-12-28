@@ -1,7 +1,7 @@
 ---
-title: "sciModelFlowR 0.3.0: Supervised Machine Learning"
+title: "sciModelFlowR 1.1.0: Supervised Machine Learning"
 vignette: >
-  %\VignetteIndexEntry{sciModelFlowR 0.3.0: Supervised Machine Learning}
+  %\VignetteIndexEntry{sciModelFlowR 1.1.0: Supervised Machine Learning}
   %\VignetteEngine{quarto::html}
   %\VignetteEncoding{UTF-8}
 format:
@@ -477,3 +477,22 @@ The main failure mode is neighbor leakage caused by random row-wise cross-valida
 
 In the 1.0.0 Consolidated Scientific Release, this workflow keeps the same scientific semantics established during development. The public function contract is frozen from 0.9.0; final certification changes evidence and backend status, not the design, leakage, uncertainty, or provenance rules taught in this vignette.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier blocks include optional `tidymodels`/`parsnip`, `mlr3`, and XGBoost adapters, which are Suggests-level backends and are not required to build this vignette; the check below reports which adapters this installation actually has.
+
+```{r}
+#| label: fase5b-v06
+#| eval: true
+library(sciModelFlowR)
+adapters <- smf_available_model_adapters()
+adapters[adapters$status == "core", c("engine", "status", "validation_tier")]
+```

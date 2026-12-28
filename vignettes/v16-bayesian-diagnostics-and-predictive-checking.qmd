@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.7.0`  
-**Status:** implementation-complete; runtime and numerical validation deferred to the consolidated local validation campaign.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.7.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > Examples use the public package API. Heavy Bayesian backends are optional. Frozen Gold datasets are simulated validation material, not empirical evidence.
 
@@ -528,3 +528,30 @@ Record the experimental unit, grouping, time or space structure, and external do
 ## Extended practice note 45: Training boundary
 
 All learned preprocessing, feature selection, model fitting and tuning must be restricted to development data. Calibration is a learned step and therefore cannot use final test outcomes. For version 0.7.0, document the function call, data role, assumptions, warning records, and the local validation test that would falsify an incorrect implementation. This practice keeps teaching examples aligned with the production API and prevents an attractive plot from becoming evidence without a reproducible statistical contract.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because full MCMC diagnostics, LOO, and stacking use optional heavy backends (`brms`, `cmdstanr`, `posterior`, `loo`); the diagnostic-flag rules below are core and deterministic.
+
+```{r}
+#| label: fase5b-v16
+#| eval: true
+library(sciModelFlowR)
+pathological <- data.frame(
+  variable = c("beta_1", "sigma"),
+  rhat = c(1.12, 1.00),
+  ess_bulk = c(75, 900),
+  ess_tail = c(90, 850)
+)
+flags <- smf_bayes_diagnostic_flags(
+  pathological, divergences = 4L, rhat_max = 1.01, min_ess = 400L)
+vapply(flags, function(w) w@code, character(1))
+```

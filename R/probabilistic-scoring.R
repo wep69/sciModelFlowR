@@ -45,6 +45,7 @@
 #' @export
 smf_calibration_report <- function(truth,probabilities,bins=10L,positive_label=NULL) {
   prob<-as.matrix(probabilities); .smf_validate_prob_matrix(prob,truth)
+  if(nrow(prob)!=length(truth)) cli::cli_abort("Probability rows ({nrow(prob)}) must match truth length ({length(truth)}); recycling is not allowed.")
   truth<-factor(truth,levels=colnames(prob)); bins<-as.integer(bins)
   one_class<-function(cls) {
     p<-prob[,cls]; y<-as.integer(truth==cls); cuts<-cut(p,breaks=seq(0,1,length.out=bins+1),include.lowest=TRUE,labels=FALSE)

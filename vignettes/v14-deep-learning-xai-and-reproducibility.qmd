@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.6.0`  
-**Status:** source-complete; runtime validation deferred to the consolidated local validation cycle.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.6.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > The code blocks are designed for local execution after optional Deep Learning backends are installed. The package does not require `torch`, `luz`, or `keras3` merely to load the core scientific workflow.
 
@@ -711,3 +711,22 @@ Attribution stability should be examined alongside predictive stability. Two net
 
 Gradient-based explanation describes local sensitivity of a fitted differentiable model. It does not establish causality. Saliency uses derivatives of an output with respect to input features; gradient-times-input weights those derivatives by the observed input; Integrated Gradients averages gradients along a path from a declared baseline. Each method therefore depends on scale, model saturation, the chosen output and, for path methods, the baseline.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because saliency, Grad-CAM, and checkpoint loading require a trained optional-backend model; the determinism record below is the core reproducibility contract.
+
+```{r}
+#| label: fase5b-v14
+#| eval: true
+library(sciModelFlowR)
+det <- smf_dl_determinism("strict_cpu", seed = 260915)
+det[c("mode", "seed", "bitwise_gpu")]
+```

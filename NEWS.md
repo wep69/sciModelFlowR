@@ -1,3 +1,36 @@
+# sciModelFlowR 1.1.0
+
+Audit-incorporation release (91 audit suggestions classified 28 adopt /
+56 adapt / 7 reject). The 246-symbol API frozen at 1.0.0 is preserved;
+24 new exports (270 total).
+
+- Design/inference blockers fixed: affine/recoded leakage blocks,
+  resample/tune/benchmark auditing, supplied splits validated against
+  the declared design, external-overlap abort, comparable-row
+  racing/halving, multinomial calibration, benchmark intervals without
+  inflated n, prior-predictive aligned with the NIG posterior, and the
+  `trusted` bypass closed.
+- Publication tables: `tidy()`/`glance()` for 26 result classes,
+  `smf_interpret_table()` with labelled uncertainty or declared absence,
+  and `smf_table()` (tinytable). `ggplot2 (>= 4.0.5)`, `tinytable` and
+  `tibble` are hard dependencies (Imports).
+- Graphics: `theme_smf()`/`theme_smf_pub()`, Okabe-Ito palette scales,
+  `autoplot()`/`plot()` for the 26 result classes with declared
+  uncertainty, NA/downsampling counts and alt text; bootstrap
+  diagnostics, BCa fallback declared, .632/.632+, Nogueira selection
+  stability and coverage simulation with attempted denominator and MCSE.
+- Bayesian/conformal: HDI/equal-tailed effects with pd and ROPE only
+  when declared, prior sensitivity by exact refit, SBC, LOO Pareto-k
+  diagnostics, fail-closed MCMC bands, CORP calibration decomposition,
+  jackknife+ conformal and applicability-domain diagnostic. Optional
+  backends (brms/loo/probably, torch, mlr3, ...) remain guarded Suggests.
+- Documentation: grouped Rd reference with real signatures and
+  executable examples for all 270 exports (0 dontrun); each of the 28
+  vignettes gained a tested executable core check with display-only
+  blocks declared; README with eight self-contained examples
+  (EXAMPLE_OK 8/8), 20 infographic panels and a formatted cheatsheet
+  (270/270, Scheme B Laboratory Slate).
+
 # sciModelFlowR 1.0.2
 
 ## Patch release - audited-tutorial corrections

@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.6.0`  
-**Status:** source-complete; runtime validation deferred to the consolidated local validation cycle.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.6.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > The code blocks are designed for local execution after optional Deep Learning backends are installed. The package does not require `torch`, `luz`, or `keras3` merely to load the core scientific workflow.
 
@@ -689,3 +689,25 @@ The first distinction is between the **analysis data** used to fit parameters an
 ## Tensor training for sequences, spectra, and images
 
 The tabular `smf_dl_train()` interface is intentionally not used to flatten structured inputs. Version 0.6.0 therefore provides `smf_dl_train_tensor()` and `smf_dl_predict_tensor()` for N-dimensional arrays whose first dimension is the observation. Recurrent and Transformer inputs use observation × sequence × feature layout; CNN/TCN and image layouts must match the architecture's declared channel and spatial dimensions. The function validates this shape before fitting. An explicit validation list may be supplied for development-time early stopping, but a role of `final_test` or `external_test` is rejected. This preserves the same information boundary used throughout the package while giving structured neural architectures an executable package-native path.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because training requires the optional `torch`/`luz`/`keras3` backends; declaring an architecture and checking the device are core operations and train nothing. Note that some display snippets in this vignette use an older `smf_dl_spec()` calling convention (architecture object, extra arguments) that the current API does not accept; they remain display-only and need a separate correction pass.
+
+```{r}
+#| label: fase5b-v11
+#| eval: true
+library(sciModelFlowR)
+arch <- smf_mlp(input_dim = 6, hidden = c(16, 8), output_dim = 1,
+                dropout = 0.10, task = "regression")
+class(arch)[1]
+smf_dl_device("auto")
+```

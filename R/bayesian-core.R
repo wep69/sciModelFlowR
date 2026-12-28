@@ -55,6 +55,35 @@ BARTFitResult <- S7::new_class(
   if (is.null(seed)) draw_fun() else smf_with_seed(seed, draw_fun())
 }
 
+# Normal-inverse-gamma prior shared by the conjugate posterior and the
+# prior-predictive draws, so both describe the SAME prior:
+#   sigma2 ~ Inverse-Gamma(sigma_shape, sigma_rate)
+#   beta | sigma2 ~ N(beta_mean, sigma2 * diag(beta_sd^2))
+# `beta_sd` is therefore a conditional scale relative to sigma, NOT the
+# marginal prior standard deviation of beta. The marginal prior variance is
+# beta_sd^2 * sigma_rate / (sigma_shape - 1) when sigma_shape > 1 (infinite
+# otherwise), because Var(beta) = E[sigma2] * diag(beta_sd^2).
+.smf_conjugate_prior <- function(priors, p) {
+  pri <- priors %||% list()
+  # Declared-prior integrity: unknown keys (typos) must not silently fall
+  # back to defaults, and partial matching must not apply them either.
+  unknown <- setdiff(names(pri), c("beta_mean","beta_sd","sigma_shape","sigma_rate"))
+  if (length(unknown)) cli::cli_abort("Unknown conjugate prior key(s): {.val {unknown}}. Accepted: beta_mean, beta_sd, sigma_shape, sigma_rate.")
+  m0 <- as.numeric(pri[["beta_mean"]] %||% rep(0, p))
+  if (length(m0)==1L) m0 <- rep(m0, p)
+  if (length(m0) != p || any(!is.finite(m0))) cli::cli_abort("{.code priors$beta_mean} must contain one finite value per design-matrix coefficient.")
+  beta_sd <- as.numeric(pri[["beta_sd"]] %||% rep(10, p))
+  if (length(beta_sd)==1L) beta_sd <- rep(beta_sd,p)
+  if (length(beta_sd)!=p || any(!is.finite(beta_sd) | beta_sd<=0)) cli::cli_abort("{.code priors$beta_sd} must contain positive finite values.")
+  a0 <- as.numeric(pri[["sigma_shape"]] %||% 2)
+  b0 <- as.numeric(pri[["sigma_rate"]] %||% 1)
+  if (length(a0)!=1L || length(b0)!=1L || !is.finite(a0) || a0<=0 || !is.finite(b0) || b0<=0) cli::cli_abort("Inverse-gamma prior shape/rate must be positive scalars.")
+  list(mean=m0, beta_sd=beta_sd, shape=a0, rate=b0,
+    parameterization="normal_inverse_gamma",
+    conditional_covariance="sigma2 * diag(beta_sd^2)",
+    marginal_sd=if (a0>1) beta_sd*sqrt(b0/(a0-1)) else rep(Inf,p))
+}
+
 .smf_conjugate_fit <- function(formula, data, spec) {
   mf <- stats::model.frame(formula, data=data, na.action=stats::na.fail)
   y <- stats::model.response(mf)
@@ -62,17 +91,10 @@ BARTFitResult <- S7::new_class(
   tt <- stats::terms(formula, data=data)
   X <- stats::model.matrix(tt, data=mf)
   p <- ncol(X); n <- nrow(X)
-  pri <- spec@priors %||% list()
-  m0 <- as.numeric(pri$beta_mean %||% rep(0, p))
-  if (length(m0) != p) cli::cli_abort("{.code priors$beta_mean} must have one value per design-matrix coefficient.")
-  beta_sd <- as.numeric(pri$beta_sd %||% rep(10, p))
-  if (length(beta_sd)==1L) beta_sd <- rep(beta_sd,p)
-  if (length(beta_sd)!=p || any(!is.finite(beta_sd) | beta_sd<=0)) cli::cli_abort("{.code priors$beta_sd} must contain positive finite values.")
+  prior <- .smf_conjugate_prior(spec@priors, p)
+  m0 <- prior$mean; beta_sd <- prior$beta_sd; a0 <- prior$shape; b0 <- prior$rate
   V0 <- diag(beta_sd^2, p)
   V0inv <- diag(1/(beta_sd^2), p)
-  a0 <- as.numeric(pri$sigma_shape %||% 2)
-  b0 <- as.numeric(pri$sigma_rate %||% 1)
-  if (!is.finite(a0) || a0<=0 || !is.finite(b0) || b0<=0) cli::cli_abort("Inverse-gamma prior shape/rate must be positive.")
   Vn <- solve(V0inv + crossprod(X))
   mn <- as.numeric(Vn %*% (V0inv %*% m0 + crossprod(X,y)))
   an <- a0 + n/2
@@ -89,24 +111,44 @@ BARTFitResult <- S7::new_class(
   draws <- smf_with_seed(spec@seed, draw_fun())
   fit <- list(X=X, y=as.numeric(y), terms=tt, coefficient_names=colnames(X),
     posterior=list(mean=mn, covariance_scale=Vn, shape=an, rate=bn),
-    prior=list(mean=m0, covariance=V0, shape=a0, rate=b0))
+    prior=list(mean=m0, covariance=V0, shape=a0, rate=b0,
+      parameterization=prior$parameterization, beta_sd=beta_sd,
+      conditional_covariance=prior$conditional_covariance,
+      marginal_sd=prior$marginal_sd))
   BayesFitResult(
     backend="conjugate_gaussian", fit=fit, draws=draws, formula=formula,
     family="gaussian", approximation="exact_conjugate_posterior",
     meta=.smf_bayes_meta(data,"stats",spec), diagnostics=list(),
-    provenance=list(inference="closed_form", prior="normal_inverse_gamma", training_rows=n)
+    provenance=list(inference="closed_form", prior="normal_inverse_gamma",
+      prior_parameterization="beta | sigma2 ~ N(beta_mean, sigma2 * diag(beta_sd^2)); sigma2 ~ Inverse-Gamma(sigma_shape, sigma_rate); beta_sd is a conditional scale relative to sigma, not the marginal prior SD of beta",
+      training_rows=n)
   )
 }
 
 #' Inspect the Bayesian prior contract
+#'
+#' For the package-native `conjugate_gaussian` backend the prior is
+#' normal-inverse-gamma: `sigma2 ~ Inverse-Gamma(sigma_shape, sigma_rate)` and
+#' `beta | sigma2 ~ N(beta_mean, sigma2 * diag(beta_sd^2))`. Hence `beta_sd`
+#' is a conditional scale relative to `sigma`, not the marginal prior standard
+#' deviation of `beta`; the marginal prior SD is
+#' `beta_sd * sqrt(sigma_rate / (sigma_shape - 1))` when `sigma_shape > 1`.
+#' The conjugate posterior and [smf_bayes_prior_predictive()] use this same
+#' prior. Priors passed to the `brms` backend keep brms semantics instead.
 #' @export
 smf_bayes_prior <- function(spec=smf_bayesian_spec()) {
   if (!S7::S7_inherits(spec, BayesianSpec)) cli::cli_abort("{.arg spec} must be a BayesianSpec.")
   list(inference=spec@inference, priors=spec@priors, chains=spec@chains,
-    draws=spec@draws, warmup=spec@warmup, target_accept=spec@target_accept, seed=spec@seed)
+    draws=spec@draws, warmup=spec@warmup, target_accept=spec@target_accept, seed=spec@seed,
+    conjugate_parameterization="beta | sigma2 ~ N(beta_mean, sigma2 * diag(beta_sd^2)); sigma2 ~ Inverse-Gamma(sigma_shape, sigma_rate)",
+    beta_sd_semantics="conditional scale relative to sigma (prior SD of beta given sigma is sigma * beta_sd), not the marginal prior SD of beta")
 }
 
 #' Fit a Bayesian model through a package-native or optional backend
+#'
+#' With `backend = "conjugate_gaussian"`, `priors$beta_sd` is the conditional
+#' scale in `beta | sigma2 ~ N(beta_mean, sigma2 * diag(beta_sd^2))` (see
+#' [smf_bayes_prior()]); it is not the marginal prior SD of `beta`.
 #' @export
 smf_bayes_fit <- function(formula, data, bayesian=smf_bayesian_spec(), family="gaussian", backend=c("conjugate_gaussian","brms"), ...) {
   backend <- match.arg(backend)
@@ -134,6 +176,13 @@ smf_bayes_fit <- function(formula, data, bayesian=smf_bayesian_spec(), family="g
 }
 
 #' Generate prior-predictive draws
+#'
+#' With `backend = "conjugate_gaussian"` the draws come from the same
+#' normal-inverse-gamma prior as the conjugate posterior:
+#' `sigma2 ~ Inverse-Gamma(sigma_shape, sigma_rate)` and
+#' `beta | sigma2 ~ N(beta_mean, sigma2 * diag(beta_sd^2))`, so `beta_sd` is a
+#' conditional scale relative to `sigma`, not the marginal prior SD of `beta`
+#' (see [smf_bayes_prior()]).
 #' @export
 smf_bayes_prior_predictive <- function(formula, data, bayesian=smf_bayesian_spec(), family="gaussian", backend=c("conjugate_gaussian","brms"), ndraws=500L, ...) {
   backend <- match.arg(backend); ndraws <- as.integer(ndraws)
@@ -146,10 +195,11 @@ smf_bayes_prior_predictive <- function(formula, data, bayesian=smf_bayesian_spec
     return(brms::posterior_predict(fit,ndraws=ndraws))
   }
   mf<-stats::model.frame(formula,data=data,na.action=stats::na.fail); tt<-stats::terms(formula,data=data); X<-stats::model.matrix(tt,data=mf)
-  p<-ncol(X); pri<-bayesian@priors %||% list(); m0<-as.numeric(pri$beta_mean %||% rep(0,p)); if(length(m0)==1L) m0<-rep(m0,p)
-  beta_sd<-as.numeric(pri$beta_sd %||% rep(10,p)); if(length(beta_sd)==1L) beta_sd<-rep(beta_sd,p)
-  a0<-as.numeric(pri$sigma_shape %||% 2); b0<-as.numeric(pri$sigma_rate %||% 1)
-  f<-function(){ sigma<-sqrt(.smf_inv_gamma(ndraws,a0,b0)); beta<-matrix(stats::rnorm(ndraws*p),ndraws,p); beta<-sweep(beta,2L,beta_sd,"*"); beta<-sweep(beta,2L,m0,"+"); mu<-X %*% t(beta); mu + matrix(stats::rnorm(nrow(X)*ndraws),nrow(X),ndraws)*rep(sigma,each=nrow(X)) }
+  p<-ncol(X); prior<-.smf_conjugate_prior(bayesian@priors,p)
+  m0<-prior$mean; beta_sd<-prior$beta_sd; a0<-prior$shape; b0<-prior$rate
+  # beta | sigma2 ~ N(m0, sigma2 * diag(beta_sd^2)): the beta draws must be
+  # scaled by the drawn sigma, exactly as in the conjugate posterior.
+  f<-function(){ sigma<-sqrt(.smf_inv_gamma(ndraws,a0,b0)); beta<-matrix(stats::rnorm(ndraws*p),ndraws,p); beta<-sweep(beta,2L,beta_sd,"*")*sigma; beta<-sweep(beta,2L,m0,"+"); mu<-X %*% t(beta); mu + matrix(stats::rnorm(nrow(X)*ndraws),nrow(X),ndraws)*rep(sigma,each=nrow(X)) }
   smf_with_seed(bayesian@seed,f())
 }
 
@@ -214,10 +264,25 @@ smf_bayes_predict <- function(fit, new_data, ndraws=NULL, seed=NULL) {
 
 #' Convert posterior diagnostic summaries into structured warnings
 #' @export
-smf_bayes_diagnostic_flags <- function(summary, divergences=0L, rhat_max=1.01, min_ess=400L) {
+smf_bayes_diagnostic_flags <- function(summary, divergences=0L, rhat_max=1.01, min_ess=400L,
+  treedepth_saturated=NA_integer_, ebfmi=NA_real_, pareto_k=NULL, n_chains=NA_integer_) {
   if(!is.data.frame(summary)) summary<-as.data.frame(summary)
   warnings<-list()
+  # Fail-closed: absent/NA diagnostics are not clean diagnostics.
+  diag_missing<-c(
+    if(!("rhat" %in% names(summary)) || any(!is.finite(summary$rhat))) "rhat",
+    if(!all(c("ess_bulk","ess_tail") %in% names(summary)) ||
+       any(!is.finite(summary$ess_bulk)) || any(!is.finite(summary$ess_tail))) "ess",
+    if(length(divergences)!=1L || !is.finite(divergences)) "divergences")
+  if(length(diag_missing)) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_DIAGNOSTICS_UNAVAILABLE","MCMC diagnostics are missing or non-finite; absence of flags must not be read as clean sampling.","high",evidence=list(missing=diag_missing),suggested_action="Supply finite R-hat, ESS and divergence counts before interpreting the posterior.")
+  # Bands (audit Table 1): R-hat <= 1.01 OK with >= 4 chains; 1.01-1.10 is
+  # legacy false comfort; > 1.10 is critical and blocks automatic approval.
+  if("rhat" %in% names(summary) && any(is.finite(summary$rhat) & summary$rhat>1.10,na.rm=TRUE)) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_RHAT_CRITICAL","At least one posterior variable has R-hat above 1.10.","blocking",evidence=list(max_rhat=max(summary$rhat,na.rm=TRUE)),suggested_action="Do not interpret the posterior; inspect chains and model geometry.",override_allowed=FALSE)
   if("rhat" %in% names(summary) && any(is.finite(summary$rhat) & summary$rhat>rhat_max,na.rm=TRUE)) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_RHAT_HIGH","At least one posterior variable has R-hat above the declared threshold.","high",evidence=list(threshold=rhat_max),suggested_action="Increase effective sampling, inspect chains, and reconsider model geometry.")
+  if(is.finite(n_chains) && n_chains<4L) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_FEW_CHAINS","Fewer than four chains: rank-normalized R-hat/ESS thresholds assume at least four chains.","high",evidence=list(n_chains=as.integer(n_chains)),suggested_action="Run at least four chains before applying the 1.01/400 thresholds.")
+  if(is.finite(treedepth_saturated) && treedepth_saturated>0L) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_TREEDEPTH_SATURATED","NUTS trajectories saturated the maximum treedepth.","high",evidence=list(n_saturated=as.integer(treedepth_saturated)),suggested_action="Increase max_treedepth and inspect posterior geometry.")
+  if(is.finite(ebfmi) && ebfmi<0.3) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_EBFMI_LOW","E-BFMI is below 0.3, indicating poor energy exploration.","high",evidence=list(ebfmi=ebfmi),suggested_action="Standardize predictors and reconsider priors/geometry.")
+  if(!is.null(pareto_k) && any(is.finite(pareto_k) & pareto_k>0.7)) warnings[[length(warnings)+1L]]<-smf_warning_record("PSIS_PARETO_K_CRITICAL","Some Pareto-k values exceed 0.7: PSIS-LOO is unreliable for those observations.","high",evidence=list(n_critical=sum(pareto_k>0.7,na.rm=TRUE),max_k=max(pareto_k,na.rm=TRUE)),suggested_action="Use moment matching or exact K-fold explicitly; never switch automatically.")
   low_ess <- ("ess_bulk" %in% names(summary) && any(is.finite(summary$ess_bulk) & summary$ess_bulk<min_ess,na.rm=TRUE)) || ("ess_tail" %in% names(summary) && any(is.finite(summary$ess_tail) & summary$ess_tail<min_ess,na.rm=TRUE))
   if(low_ess) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_ESS_LOW","At least one posterior variable has low effective sample size.","high",evidence=list(threshold=min_ess),suggested_action="Increase effective sampling and inspect posterior geometry.")
   if(is.finite(divergences) && divergences>0L) warnings[[length(warnings)+1L]]<-smf_warning_record("MCMC_DIVERGENCES","Divergent transitions were detected.","blocking",evidence=list(n=as.integer(divergences)),suggested_action="Do not interpret the posterior until the sampling pathology is resolved.",override_allowed=FALSE)
@@ -245,12 +310,27 @@ smf_bayes_diagnose <- function(fit, rhat_max=1.01, min_ess=400L) {
 
 #' Posterior predictive checks using numerical summaries
 #' @export
-smf_bayes_pp_check <- function(fit, new_data, truth, ndraws=500L, seed=260917L) {
+smf_bayes_pp_check <- function(fit, new_data, truth, ndraws=500L, seed=260917L,
+  statistics=c("mean","sd")) {
+  statistics<-match.arg(statistics,c("mean","sd","min","max","proportion_zero"),several.ok=TRUE)
   dist<-smf_bayes_predict(fit,new_data,ndraws=ndraws,seed=seed); s<-as.matrix(dist@payload$samples); y<-as.numeric(truth)
   if(nrow(s)!=length(y)) cli::cli_abort("{.arg truth} length must match prediction rows.")
-  rep_mean<-colMeans(s); rep_sd<-apply(s,2L,stats::sd)
-  data.frame(statistic=c("mean","sd"),observed=c(mean(y),stats::sd(y)),posterior_predictive_mean=c(mean(rep_mean),mean(rep_sd)),
-    tail_probability=c(mean(rep_mean<=mean(y)),mean(rep_sd<=stats::sd(y))),row.names=NULL)
+  stat_fun<-list(mean=mean,sd=stats::sd,min=min,max=max,
+    proportion_zero=function(z) mean(z==0))
+  out<-do.call(rbind,lapply(statistics,function(nm){
+    reps<-apply(s,2L,stat_fun[[nm]]); obs<-stat_fun[[nm]](y)
+    data.frame(statistic=nm,observed=obs,posterior_predictive_mean=mean(reps),
+      tail_probability=mean(reps<=obs),row.names=NULL)
+  }))
+  # Support check (Gabry et al.): statistic-based checks are used here, so
+  # discrete/bounded support is declared instead of distorting a kernel
+  # density over discrete or bounded outcomes.
+  support<-if(all(y==round(y)) && length(unique(y))<=20L) "discrete"
+    else if(all(y>=0 & y<=1)) "bounded_0_1" else "continuous"
+  attr(out,"smf_support")<-support
+  attr(out,"smf_note")<-paste0("Statistic-based posterior predictive check; outcome support detected as ",
+    support,". Density-overlay checks need support-appropriate displays for discrete/bounded outcomes.")
+  out
 }
 
 #' Compute PSIS-LOO for a Bayesian fit
@@ -259,7 +339,8 @@ smf_bayes_loo <- function(fit) {
   if(!.smf_package_available("loo")) .smf_abort("LOO_PACKAGE_UNAVAILABLE","Package loo is required for PSIS-LOO.",class="smf_capability_error")
   if(fit@backend=="brms") return(brms::loo(fit@fit))
   X<-fit@fit$X; y<-fit@fit$y; d<-fit@draws; beta<-d[,fit@fit$coefficient_names,drop=FALSE]; sigma<-d[,"sigma"]
-  mu<-beta %*% t(X); ll<-matrix(NA_real_,nrow(d),length(y)); for(i in seq_len(nrow(d))) ll[i,]<-stats::dnorm(y,mu[i,],sigma[i],log=TRUE)
+  mu<-beta %*% t(X)
+  ll<-stats::dnorm(matrix(y,nrow(d),length(y),byrow=TRUE),mu,sigma,log=TRUE)
   loo::loo(ll)
 }
 

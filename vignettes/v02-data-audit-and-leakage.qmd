@@ -491,3 +491,28 @@ A final audit should therefore be treated as a gate before any adaptive search. 
 
 In the 1.0.0 Consolidated Scientific Release, this workflow keeps the same scientific semantics established during development. The public function contract is frozen from 0.9.0; final certification changes evidence and backend status, not the design, leakage, uncertainty, or provenance rules taught in this vignette.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier plain fences are display snippets (several carry an inert `#| eval: false` comment inside a non-executable fence) and assume objects created in sequence; only the self-contained check below was run.
+
+```{r}
+#| label: fase5b-v02
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_binary_calibration")
+spec <- smf_data_spec("event", c("x1", "x2"), id_column = "obs_id")
+length(smf_audit_data(d, spec)@quality_flags)
+bad <- d
+bad$event_copy <- bad$event
+leak <- smf_detect_leakage(
+  bad, smf_data_spec("event", c("x1", "x2", "event_copy"), "obs_id"))
+vapply(leak, function(w) w@code, character(1))
+```

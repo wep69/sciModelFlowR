@@ -16,3 +16,4 @@
 ^PACKAGE_PLAN\.md$
 ^STATIC_AUDIT\.md$
 ^_pkgdown\.yml$
+^figs$

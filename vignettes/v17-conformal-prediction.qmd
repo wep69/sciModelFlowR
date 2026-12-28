@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.7.0`  
-**Status:** implementation-complete; runtime and numerical validation deferred to the consolidated local validation campaign.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.7.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > Examples use the public package API. Heavy Bayesian backends are optional. Frozen Gold datasets are simulated validation material, not empirical evidence.
 
@@ -590,3 +590,36 @@ Record the experimental unit, grouping, time or space structure, and external do
 ## Extended practice note 45: Training boundary
 
 All learned preprocessing, feature selection, model fitting and tuning must be restricted to development data. Calibration is a learned step and therefore cannot use final test outcomes. For version 0.7.0, document the function call, data role, assumptions, warning records, and the local validation test that would falsify an incorrect implementation. This practice keeps teaching examples aligned with the production API and prevents an attractive plot from becoming evidence without a reproducible statistical contract.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally and its earlier fences are a sequential display workflow, including the optional `probably` route; the split-conformal check below is core, self-contained, and keeps calibration and test rows disjoint.
+
+```{r}
+#| label: fase5b-v17
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_conformal_regression")
+train <- subset(d, partition == "train")
+cal <- subset(d, partition == "calibration")
+test <- subset(d, partition == "test")
+model <- lm(y ~ x1 + x2, data = train)
+cf <- smf_conformal_fit(
+  truth = cal$y, prediction = predict(model, cal),
+  spec = smf_conformal_spec(method = "split", level = 0.90,
+                            score = "absolute", exchangeability = "iid"),
+  calibration_ids = cal$row_id, final_test_ids = test$row_id
+)
+intervals <- smf_conformal_predict(cf, prediction = predict(model, test))
+c(n_test = nrow(intervals),
+  empirical_coverage = mean(test$y >= intervals$.pred_lower &
+                            test$y <= intervals$.pred_upper))
+```

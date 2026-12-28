@@ -390,3 +390,37 @@ Finally, the audit trail should connect explanation stability to scientific lang
 For a new project, first complete data auditing, design declaration, resampling, preprocessing, model fitting, tuning and performance assessment. Second, decide what explanatory question is scientifically relevant: global reliance, functional shape, individual prediction support, or stability. Third, run feature tracing, correlation screening and domain checks before interpreting any attribution. Fourth, compute at least one performance-linked global explanation and one shape-oriented explanation when appropriate. Fifth, quantify resampling stability if the scientific claim depends on feature ranking or direction. Sixth, inspect selected local cases only after the global behavior is understood. Seventh, compare methods when their assumptions differ materially. Eighth, write the result using predictive rather than causal language, and include the stability evidence that supports the strength of the statement.
 
 This order makes XAI a continuation of the scientific workflow rather than a separate visualization exercise. It also keeps the package philosophy consistent across versions: design before algorithm, training-only learning of preprocessing, honest out-of-sample evaluation, explicit uncertainty, diagnostics before interpretation, and reproducibility at the level of the complete analysis object.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier plain fences include a function-name list, sequential fits, and optional explainability backends (DALEX, iml, fastshap); permutation importance on the core `stats` fit below needs none of them.
+
+```{r}
+#| label: fase5b-v10
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_xai_stability")
+spec <- smf_experiment_spec(
+  task = smf_task_spec("regression", "response"),
+  data = smf_data_spec(
+    "response",
+    c("signal_primary", "signal_correlated", "weak_feature"), "obs_id"),
+  design = smf_design_spec(id_column = "obs_id"),
+  preprocessing = smf_preprocess_spec(),
+  resampling = smf_resampling_spec("holdout", train_prop = 0.80, seed = 41),
+  model = smf_model_spec("linear", "stats"),
+  metrics = list(smf_metric_spec("rmse"))
+)
+fit <- smf_fit_experiment(spec, d)
+test <- d[fit@split@test_index, , drop = FALSE]
+imp <- smf_permutation_importance(fit, test, n_repeats = 5, seed = 260915)
+imp[order(-imp$importance), c("feature", "importance")]
+```

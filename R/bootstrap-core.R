@@ -105,6 +105,8 @@ smf_validate_bootstrap_design <- function(data, spec, design=smf_design_spec(), 
 
 .smf_bootstrap_interval <- function(estimates, original, level, method, data=NULL, statistic=NULL, se_fun=NULL, replicate_se=NULL) {
   alpha <- 1-level; est <- as.matrix(estimates); out <- vector("list",ncol(est)); names(out) <- colnames(est)
+  effective <- rep(method,ncol(est)); names(effective) <- colnames(est)
+  fallback_reason <- rep("",ncol(est)); names(fallback_reason) <- colnames(est)
   original_se <- if (method=="studentized") .smf_bootstrap_se(se_fun, data, names(original)) else NULL
   for (j in seq_len(ncol(est))) {
     z <- est[,j]; ok <- is.finite(z); z <- z[ok]; theta <- original[[j]]
@@ -113,11 +115,16 @@ smf_validate_bootstrap_design <- function(data, spec, design=smf_design_spec(), 
     else if (method=="basic") { qq <- stats::quantile(z,c(alpha/2,1-alpha/2),names=FALSE,type=7); q <- c(2*theta-qq[2],2*theta-qq[1]) }
     else if (method=="bca") {
       if (is.null(data) || is.null(statistic)) .smf_abort("BCA_REQUIRES_DATA", "BCa intervals require original data and a statistic function.")
-      jack <- vapply(seq_len(nrow(data)),function(i) .smf_bootstrap_stat(statistic,data[-i,,drop=FALSE])[[j]],numeric(1))
-      jm <- mean(jack); num <- sum((jm-jack)^3); den <- 6*(sum((jm-jack)^2)^(3/2)); acc <- if(den==0) 0 else num/den
-      prop <- min(max(mean(z<theta),1/(2*length(z))),1-1/(2*length(z))); z0 <- stats::qnorm(prop)
+      jack <- tryCatch(vapply(seq_len(nrow(data)),function(i) .smf_bootstrap_stat(statistic,data[-i,,drop=FALSE])[[j]],numeric(1)),error=function(e) rep(NA_real_,nrow(data)))
+      jm <- mean(jack); num <- sum((jm-jack)^3); den <- 6*(sum((jm-jack)^2)^(3/2)); acc <- if(!is.finite(den)||den==0) NA_real_ else num/den
+      prop_raw <- mean(z<theta); prop <- min(max(prop_raw,1/(2*length(z))),1-1/(2*length(z))); z0 <- stats::qnorm(prop)
       za <- stats::qnorm(c(alpha/2,1-alpha/2)); probs <- stats::pnorm(z0+(z0+za)/(1-acc*(z0+za)))
-      q <- stats::quantile(z,probs,names=FALSE,type=7)
+      unstable <- length(z)<200L || any(!is.finite(jack)) || !is.finite(acc) || abs(acc)>0.5 ||
+        prop_raw<=0.001 || prop_raw>=0.999 || any(!is.finite(probs)) || any(probs<=0.001|probs>=0.999)
+      if (unstable) {
+        effective[j] <- "percentile"; fallback_reason[j] <- sprintf("BCa unstable or too few replicates (B=%d, acceleration=%s, prop_below=%s); percentile interval used and declared.",length(z),format(acc,digits=4),format(prop_raw,digits=4))
+        q <- stats::quantile(z,c(alpha/2,1-alpha/2),names=FALSE,type=7)
+      } else q <- stats::quantile(z,probs,names=FALSE,type=7)
     } else if (method=="studentized") {
       if (is.null(se_fun) || is.null(data) || is.null(replicate_se)) .smf_abort("STUDENTIZED_REQUIRES_SE", "Studentized intervals require parameters$standard_error and replicate-specific standard errors.")
       se_j <- as.matrix(replicate_se)[,j][ok]
@@ -129,7 +136,23 @@ smf_validate_bootstrap_design <- function(data, spec, design=smf_design_spec(), 
     } else .smf_abort("BOOTSTRAP_INTERVAL_UNKNOWN","Unknown bootstrap interval method.")
     out[[j]] <- setNames(as.numeric(q),c("lower","upper"))
   }
-  do.call(rbind,out)
+  ans <- do.call(rbind,out); attr(ans,"effective_method") <- effective; attr(ans,"fallback_reason") <- fallback_reason; ans
+}
+
+.smf_bootstrap_design_diagnostics <- function(data,spec,design) {
+  n <- nrow(data); unit <- character(); sizes <- integer(); kind <- "row"
+  if (spec@method=="stratified") { unit <- spec@parameters$strata %||% spec@sampling_unit; kind <- "stratum" }
+  else if (spec@method=="cluster") { unit <- spec@sampling_unit %||% spec@parameters$cluster %||% design@group_columns; kind <- "cluster" }
+  else if (spec@method=="spatial_block" && length(spec@parameters$block_column)) { unit <- spec@parameters$block_column; kind <- "spatial_block" }
+  if (length(unit) && all(unit %in% names(data))) sizes <- as.integer(table(interaction(data[unit],drop=TRUE,lex.order=TRUE)))
+  n_units <- if (length(sizes)) length(sizes) else n
+  min_size <- if (length(sizes)) min(sizes) else 1L
+  recommendation <- ""
+  if (spec@method %in% c("case","stratified","cluster") && (n<50L || (length(sizes)&&min_size<5L)))
+    recommendation <- "Small sample or small stratum/cluster: classical resampling omits about 36.8% of units per replicate; consider a fractional weighted bootstrap backend. The method was not switched automatically."
+  list(n=n,unit_kind=kind,unit_columns=unit,n_units=n_units,min_unit_size=min_size,
+       expected_omitted_fraction=if(spec@method %in% c("case","stratified","cluster")) 1-(1-1/max(1L,n_units))^n_units else NA_real_,
+       recommendation=recommendation)
 }
 
 .smf_bootstrap_stability <- function(estimates, level=0.95) {
@@ -180,7 +203,12 @@ smf_bootstrap <- function(data, spec, statistic, design=smf_design_spec(), overr
     .smf_abort("BCA_SCHEME_UNSUPPORTED","The generic row-delete BCa implementation is available only for case bootstrap; other dependence-aware schemes require a scheme-specific jackknife and are blocked rather than approximated.",class="smf_bootstrap_error")
   }
   interval <- .smf_bootstrap_interval(good,original,spec@level,spec@interval,data=data,statistic=statistic,se_fun=se_fun,replicate_se=good_se)
-  meta <- ResultMeta(run_id=.smf_new_run_id(),created_at=.smf_now(),package_version=.smf_version(),backend="bootstrap",backend_version=character(),data_hash=smf_data_hash(data),split_hash=character(),spec_hash=smf_hash(spec),seed=spec@seed,warnings=warnings,provenance=list(operation="bootstrap"))
+  design_diag <- .smf_bootstrap_design_diagnostics(data,spec,design)
+  if (nzchar(design_diag$recommendation)) warnings[[length(warnings)+1L]] <- smf_warning_record("BOOTSTRAP_SMALL_UNITS",design_diag$recommendation,"warning",evidence=design_diag,suggested_action="Consider fractional weighted bootstrap or more units; do not switch method silently.")
+  if (spec@interval=="bca" && nrow(good)<1000L) warnings[[length(warnings)+1L]] <- smf_warning_record("BOOTSTRAP_BCA_B_LOW","BCa requested with fewer than 1000 successful replicates; endpoint Monte Carlo error may be material.","warning",evidence=list(B_success=nrow(good)),suggested_action="Increase B for narrow BCa intervals.")
+  fb <- attr(interval,"fallback_reason"); if (any(nzchar(fb))) for (nm in names(fb)[nzchar(fb)]) warnings[[length(warnings)+1L]] <- smf_warning_record("BOOTSTRAP_BCA_FALLBACK",fb[[nm]],"warning",evidence=list(statistic=nm,effective_method=attr(interval,"effective_method")[[nm]]),suggested_action="Report the effective percentile interval, not BCa.")
+  if (B-nrow(good)>0L) warnings[[length(warnings)+1L]] <- smf_warning_record("BOOTSTRAP_REPLICATE_FAILURES",sprintf("%d of %d bootstrap replicates failed and were excluded from the interval.",B-nrow(good),B),if((B-nrow(good))/B>0.1) "high" else "warning",evidence=list(failed=B-nrow(good),attempted=B),suggested_action="Inspect result@failures; failure may be informative and is counted in diagnostics.")
+  meta <- ResultMeta(run_id=.smf_new_run_id(),created_at=.smf_now(),package_version=.smf_version(),backend="bootstrap",backend_version=character(),data_hash=smf_data_hash(data),split_hash=character(),spec_hash=smf_hash(spec),seed=spec@seed,warnings=warnings,provenance=list(operation="bootstrap",bootstrap_diagnostics=design_diag,interval_requested=spec@interval,interval_effective=attr(interval,"effective_method")))
   BootstrapResult(meta=meta,spec=spec,original=original,estimates=as.data.frame(good),successful=as.integer(nrow(good)),failed=as.integer(B-nrow(good)),failures=failures,interval=interval,sampling_unit=.smf_chr(spec@sampling_unit),stability=.smf_bootstrap_stability(good,spec@level))
 }
 

@@ -733,3 +733,27 @@ When model selection is adaptive, state clearly whether the bootstrap conditions
 
 In the 1.0.0 Consolidated Scientific Release, this workflow keeps the same scientific semantics established during development. The public function contract is frozen from 0.9.0; final certification changes evidence and backend status, not the design, leakage, uncertainty, or provenance rules taught in this vignette.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier plain fences show many bootstrap schemes at teaching-scale replication counts (up to 1999) and assume sequential state; the check below uses 199 resamples so it stays fast and deterministic.
+
+```{r}
+#| label: fase5b-v04
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_linear_regression")
+out <- smf_bootstrap(
+  d,
+  smf_bootstrap_spec("case", n_resamples = 199, seed = 260915L),
+  statistic = function(z) c(mean_yield = mean(z$yield))
+)
+smf_bootstrap_interval(out)
+```

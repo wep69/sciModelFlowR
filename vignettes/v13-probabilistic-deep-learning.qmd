@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.6.0`  
-**Status:** source-complete; runtime validation deferred to the consolidated local validation cycle.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.6.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > The code blocks are designed for local execution after optional Deep Learning backends are installed. The package does not require `torch`, `luz`, or `keras3` merely to load the core scientific workflow.
 
@@ -678,3 +678,26 @@ MC dropout and deep ensembles represent different approximations. MC dropout sam
 
 Aleatoric and epistemic components are separated only when the model supports the decomposition. A Gaussian distributional head can supply a conditional variance, while variation among ensemble members or MC-dropout draws can provide an approximation to model uncertainty. The package uses the law of total variance only under that structure. If a point-output ensemble is fitted, the between-member component can be reported, but an aleatoric component is not invented.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because MC dropout, ensembles, and training require optional Deep Learning backends; the distributional-head declaration and interval arithmetic below are core. Note that some display snippets pass a base architecture and `distribution = "normal"` to `smf_dl_distributional_head()`, which the current API does not accept (it takes `"gaussian"`); they remain display-only and need a separate correction pass.
+
+```{r}
+#| label: fase5b-v13
+#| eval: true
+library(sciModelFlowR)
+smf_dl_distributional_head("gaussian")$distribution
+pd <- smf_prediction_distribution(
+  "parametric",
+  payload = list(distribution = "normal", mean = c(10, 12), sd = c(1, 2))
+)
+smf_dl_interval(pd, level = 0.90)
+```

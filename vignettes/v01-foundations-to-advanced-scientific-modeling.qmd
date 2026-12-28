@@ -1020,3 +1020,32 @@ A defensible analysis should answer these questions with stored evidence rather 
 
 A defensible analysis should answer these questions with stored evidence rather than relying on memory or undocumented notebook state. When an answer is uncertain, the appropriate action is to narrow the claim or revise the workflow before adding model complexity.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the 32 earlier blocks form one long sequential tutorial with shared state and several optional-backend branches; they were not revalidated block by block in this pass.
+
+```{r}
+#| label: fase5b-v01
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_linear_regression")
+spec <- smf_experiment_spec(
+  task = smf_task_spec("regression", "yield"),
+  data = smf_data_spec("yield", c("nitrogen", "rainfall", "soil_n"),
+                       id_column = "obs_id"),
+  design = smf_design_spec(id_column = "obs_id"),
+  preprocessing = smf_preprocess_spec("median", center = TRUE, scale = TRUE),
+  resampling = smf_resampling_spec("holdout", train_prop = 0.80, seed = 260915L),
+  model = smf_model_spec("linear_regression", "stats"),
+  metrics = list(smf_metric_spec("rmse"), smf_metric_spec("mae"))
+)
+smf_fit_experiment(spec, d)@metrics
+```

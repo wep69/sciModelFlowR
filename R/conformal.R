@@ -111,23 +111,47 @@ smf_conformal_predict <- function(object, prediction=NULL, fold_predictions=NULL
 smf_conformal_coverage <- function(truth, prediction) {
   if(is.data.frame(prediction) && all(c(".pred_lower",".pred_upper") %in% names(prediction))) {
     y<-as.numeric(truth); if(length(y)!=nrow(prediction)) cli::cli_abort("Truth length must match interval rows.")
+    if(any(!is.finite(y))) cli::cli_abort("{.arg truth} must be finite.")
+    if(any(!is.finite(prediction$.pred_lower)) || any(!is.finite(prediction$.pred_upper)) ||
+       any(prediction$.pred_lower>prediction$.pred_upper)) cli::cli_abort("Interval bounds must be finite with lower <= upper.")
     covered<-y>=prediction$.pred_lower & y<=prediction$.pred_upper
-    return(data.frame(n=length(y),coverage=mean(covered),mean_width=mean(prediction$.pred_upper-prediction$.pred_lower),median_width=stats::median(prediction$.pred_upper-prediction$.pred_lower)))
+    cov<-mean(covered); z<-stats::qnorm(0.975); den<-1+z^2/length(y)
+    ctr<-(cov+z^2/(2*length(y)))/den; half<-z*sqrt(cov*(1-cov)/length(y)+z^2/(4*length(y)^2))/den
+    return(data.frame(n=length(y),coverage=cov,mcse_observed=sqrt(cov*(1-cov)/length(y)),
+      coverage_ci_lo=max(0,ctr-half),coverage_ci_hi=min(1,ctr+half),
+      mean_width=mean(prediction$.pred_upper-prediction$.pred_lower),median_width=stats::median(prediction$.pred_upper-prediction$.pred_lower)))
   }
   if(is.list(prediction) && !is.null(prediction$sets)) {
     y<-as.character(truth); if(length(y)!=length(prediction$sets)) cli::cli_abort("Truth length must match prediction sets.")
-    covered<-mapply(function(a,b) a %in% b,y,prediction$sets); return(data.frame(n=length(y),coverage=mean(covered),mean_set_size=mean(prediction$set_size),median_set_size=stats::median(prediction$set_size)))
+    covered<-mapply(function(a,b) a %in% b,y,prediction$sets); cov<-mean(covered)
+    return(data.frame(n=length(y),coverage=cov,mcse_observed=sqrt(cov*(1-cov)/length(y)),mean_set_size=mean(prediction$set_size),median_set_size=stats::median(prediction$set_size)))
   }
   cli::cli_abort("{.arg prediction} must contain conformal intervals or sets.")
 }
 
 #' Diagnose observed conformal coverage
 #' @export
-smf_conformal_diagnose <- function(object, truth, prediction, tolerance=NULL) {
+smf_conformal_diagnose <- function(object, truth, prediction, tolerance=NULL, group=NULL) {
   if(!S7::S7_inherits(object,ConformalResult)) cli::cli_abort("{.arg object} must be a ConformalResult.")
   cv<-smf_conformal_coverage(truth,prediction); n<-cv$n[[1]]; target<-object@spec@level; se<-sqrt(target*(1-target)/n); tol<-tolerance %||% max(0.01,2*se); warnings<-object@warnings
   if(cv$coverage[[1]] < target-tol) warnings[[length(warnings)+1L]]<-smf_warning_record("CONFORMAL_UNDERCOVERAGE","Observed conformal coverage is below the declared target beyond the diagnostic tolerance.","high",evidence=list(observed=cv$coverage[[1]],target=target,tolerance=tol,n=n),suggested_action="Check exchangeability, calibration size, score construction, and whether the evaluation set was untouched.")
-  list(target=target,observed=cv$coverage[[1]],monte_carlo_se=se,tolerance=tol,summary=cv,warnings=warnings,guarantee=object@provenance$guarantee)
+  by_group<-NULL
+  if(!is.null(group)) {
+    if(length(group)!=length(truth)) cli::cli_abort("{.arg group} length must match truth length.")
+    if(anyNA(group)) cli::cli_abort("{.arg group} must not contain NA; ungrouped rows would be silently dropped.")
+    # Conditional coverage is diagnostic only: the conformal guarantee is
+    # marginal, so group undercoverage is flagged with its group size and
+    # Monte Carlo SE, never relabelled as a conditional guarantee.
+    by_group<-do.call(rbind,lapply(split(seq_along(truth),as.character(group)),function(i){
+      gcv<-smf_conformal_coverage(truth[i],if(is.data.frame(prediction)) prediction[i,,drop=FALSE] else list(sets=prediction$sets[i],set_size=prediction$set_size[i]))
+      gse<-sqrt(target*(1-target)/length(i))
+      data.frame(group=as.character(group[i[1L]]),n=length(i),coverage=gcv$coverage[[1]],
+        monte_carlo_se=gse,undercoverage_flag=gcv$coverage[[1]] < target-max(0.01,2*gse),
+        row.names=NULL)
+    }))
+    if(any(by_group$undercoverage_flag)) warnings[[length(warnings)+1L]]<-smf_warning_record("CONFORMAL_GROUP_UNDERCOVERAGE","Observed coverage is below target in at least one declared group. The conformal guarantee is marginal, not conditional.","high",evidence=list(groups=by_group$group[by_group$undercoverage_flag]),suggested_action="Investigate group-conditional calibration (e.g. Mondrian conformal) explicitly; do not claim conditional coverage from a marginal construction.")
+  }
+  list(target=target,observed=cv$coverage[[1]],monte_carlo_se=se,tolerance=tol,summary=cv,by_group=by_group,warnings=warnings,guarantee=object@provenance$guarantee)
 }
 
 #' Use tidymodels probably conformal adapters

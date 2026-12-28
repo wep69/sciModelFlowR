@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.7.0`  
-**Status:** implementation-complete; runtime and numerical validation deferred to the consolidated local validation campaign.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.7.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > Examples use the public package API. Heavy Bayesian backends are optional. Frozen Gold datasets are simulated validation material, not empirical evidence.
 
@@ -715,3 +715,31 @@ All learned preprocessing, feature selection, model fitting and tuning must be r
 ## Extended practice note 16: Numerical validation
 
 Compare package-native calculations with analytical truth or an independent backend where feasible. Use tolerances for stochastic quantities and exact hashes for frozen metadata. For version 0.7.0, document the function call, data role, assumptions, warning records, and the local validation test that would falsify an incorrect implementation. This practice keeps teaching examples aligned with the production API and prevents an attractive plot from becoming evidence without a reproducible statistical contract.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally and its earlier fences mix sequential Bayesian/conformal display workflows with optional backends; typed-uncertainty comparison below is core and deterministic.
+
+```{r}
+#| label: fase5b-v18
+#| eval: true
+library(sciModelFlowR)
+credible <- smf_uncertainty_descriptor(
+  source = "bayesian_posterior", target = "parameter",
+  interval_type = "credible", level = 0.95,
+  conditional_on = "model and prior")
+conformal <- smf_uncertainty_descriptor(
+  source = "split_conformal", target = "future_response",
+  interval_type = "conformal", level = 0.95,
+  conditional_on = "exchangeability and score construction")
+smf_uncertainty_compare(credible, conformal)[, c("interval_type", "target", "level")]
+all(!smf_uncertainty_semantics()$interchangeable)
+```

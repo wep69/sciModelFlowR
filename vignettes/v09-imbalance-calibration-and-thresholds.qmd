@@ -1,7 +1,7 @@
 ---
-title: "sciModelFlowR 0.3.0: Imbalance, Calibration, and Thresholds"
+title: "sciModelFlowR 1.1.0: Imbalance, Calibration, and Thresholds"
 vignette: >
-  %\VignetteIndexEntry{sciModelFlowR 0.3.0: Imbalance, Calibration, and Thresholds}
+  %\VignetteIndexEntry{sciModelFlowR 1.1.0: Imbalance, Calibration, and Thresholds}
   %\VignetteEngine{quarto::html}
   %\VignetteEncoding{UTF-8}
 format:
@@ -440,3 +440,28 @@ The main failure mode is oversampling before the field split. A defensible workf
 
 In the 1.0.0 Consolidated Scientific Release, this workflow keeps the same scientific semantics established during development. The public function contract is frozen from 0.9.0; final certification changes evidence and backend status, not the design, leakage, uncertainty, or provenance rules taught in this vignette.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier blocks assume sequential training objects and optional calibration routes; the class counts and threshold arithmetic below are core and deterministic.
+
+```{r}
+#| label: fase5b-v09
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_multiclass_imbalanced")
+table(d$class)
+opt <- smf_optimize_threshold(
+  truth = c(0, 0, 1, 1, 1, 0),
+  probability = c(0.10, 0.40, 0.60, 0.90, 0.55, 0.20),
+  metric = "balanced_accuracy"
+)
+opt[c("threshold", "metric", "value")]
+```

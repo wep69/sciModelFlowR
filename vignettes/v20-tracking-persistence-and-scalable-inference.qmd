@@ -10,7 +10,7 @@ vignette: >
 # Tracking, persistence, deployment, and scalable inference
 
 **Package:** `sciModelFlowR`  
-**Release:** 0.8.0  
+**Release:** 1.1.0 (development; layer introduced in 0.8.0)  
 **Role:** focused scientific vignette 20
 
 This vignette explains how a scientific modeling result becomes a reproducible operational artifact without erasing the design, preprocessing, uncertainty, and provenance decisions that made the result scientifically interpretable. The 0.8.0 release does not redefine `sciModelFlowR` as a generic MLOps platform. Instead, it adds a conservative operational layer around the scientific contracts established in versions 0.1.0 through 0.7.0.
@@ -701,3 +701,29 @@ The central requirement for that transition is that domain convenience functions
 The 0.9.0 integration tests should therefore reuse 0.8.0 bundles and tracking records while adding cross-module scientific scenarios. External validation results should be loggable as separate evidence rather than being merged into tuning history. Domain reports should distinguish the model-development domain, calibration domain, conformal calibration domain when used, final internal test domain, and truly external validation domain.
 
 Finally, the 0.8.0 bundle schema should remain stable through the 0.9.0 release candidate unless a demonstrated semantic defect requires a migration. Stability here is important because domain workflows will begin to depend on the persistence format. Any migration must be explicit, versioned, checksum-preserving where possible, and validated against frozen inference fixtures.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier plain fences write tracking/bundle artifacts to disk and use optional `mlflow`, `pins`, `vetiver`, and `plumber` routes; the check below writes only inside `tempdir()` and uses the core local tracker and chunk planner.
+
+```{r}
+#| label: fase5b-v20
+#| eval: true
+library(sciModelFlowR)
+tracker <- smf_tracker_local(
+  path = file.path(tempdir(), "smf-vignette-tracking"),
+  experiment = "vignette_demo")
+run <- smf_start_run(tracker, run_name = "baseline")
+smf_log_metric(run, "rmse", 3.83)
+run <- smf_end_run(run, "finished")
+smf_list_runs(tracker)$status
+lengths(smf_chunk_plan(2500, chunk_size = 1000))
+```

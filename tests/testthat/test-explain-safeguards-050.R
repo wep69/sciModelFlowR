@@ -8,7 +8,7 @@ test_that("correlated feature warnings are explicit and XAI is non-causal", {
 })
 
 test_that("feature tracing maps dummy variables to their source", {
-  d <- data.frame(id=1:12,g=factor(rep(c("A","B","C"),4)),x=1:12,y=2*(1:12))
+  d <- data.frame(id=1:12,g=factor(rep(c("A","B","C"),4)),x=1:12,y=2*(1:12)+rep(c(1.5,-1.5),6))
   sp <- smf_experiment_spec(task=smf_task_spec("regression","y"),data=smf_data_spec("y",c("g","x"),"id"),design=smf_design_spec(id_column="id"),model=smf_model_spec("linear","stats"))
   fit <- smf_fit_experiment(sp,d)
   mp <- smf_trace_features(fit)

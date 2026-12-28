@@ -882,3 +882,27 @@ That comparison should be retained in the model-development archive and revisite
 
 In the 1.0.0 Consolidated Scientific Release, this workflow keeps the same scientific semantics established during development. The public function contract is frozen from 0.9.0; final certification changes evidence and backend status, not the design, leakage, uncertainty, or provenance rules taught in this vignette.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier plain fences include function-name lists and sequential display snippets, some for optional selection backends; only the core correlation filter below was run, on training context as the vignette requires.
+
+```{r}
+#| label: fase5b-v05
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_linear_regression")
+smf_select_features(
+  d, outcome = "yield",
+  spec = smf_feature_spec(method = "correlation", threshold = 0.90,
+                          supervised = FALSE),
+  id_column = "obs_id", context = "training"
+)
+```

@@ -487,3 +487,22 @@ Preserve those differences as provenance rather than silently normalizing them a
 
 In the 1.0.0 Consolidated Scientific Release, this workflow keeps the same scientific semantics established during development. The public function contract is frozen from 0.9.0; final certification changes evidence and backend status, not the design, leakage, uncertainty, or provenance rules taught in this vignette.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier blocks are sequential display snippets (several in plain fences with an inert `#| eval: false` comment); the Gold hash validation below is core, deterministic, and summarized so it does not dump 25 hashes.
+
+```{r}
+#| label: fase5b-v27
+#| eval: true
+library(sciModelFlowR)
+gold <- smf_run_gold_validation()
+c(datasets = nrow(gold), passed = sum(gold$passed))
+```

@@ -10,7 +10,7 @@ format: html
 # Spatial and Environmental Workflow
 
 **Package:** `sciModelFlowR`  
-**Release:** 1.0.0  
+**Release:** 1.1.0 (development; stable API freeze 1.0.0)  
 **Role:** focused stable-release vignette
 
 This tutorial develops a spatial and environmental prediction workflow while preserving the package rule that design and provenance precede algorithm choice. Every dataset used here is a frozen synthetic Gold fixture for software validation and instruction, not empirical evidence.
@@ -461,3 +461,24 @@ Report the sampling unit, split geometry, preprocessing boundary, feature-learni
 
 Report the sampling unit, split geometry, preprocessing boundary, feature-learning state, model role, uncertainty target, diagnostic evidence, external-domain status, scientific warnings, and reproducibility identifiers. Distinguish internal resampling, final internal assessment, calibration data, conformal calibration data, and truly external evidence. State explicitly when a layer of evidence is absent. Gold results demonstrate software behavior under known synthetic truth; they do not establish field efficacy.
 
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the 20 earlier plain fences are one repeated template block (`smf_doctor()` / API catalog / Gold validation) shown at every stage; executing all of them would repeat the same output 20 times, so they stay display-only and the thematic spatial-validation check below runs instead.
+
+```{r}
+#| label: fase5b-v23
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_spatial_soil")
+r <- smf_spatial_cv(d, coords = c("x", "y"), v = 4, scheme = "block",
+                    n_x = 2, n_y = 2, id_column = "obs_id", seed = 260915L)
+length(r@splits)
+```

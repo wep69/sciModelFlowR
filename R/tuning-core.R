@@ -252,9 +252,58 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
   .smf_abort("DECISION_RULE_UNSUPPORTED", paste0("Unsupported decision rule: ",type), class="smf_tuning_error")
 }
 
+# Structured warning that is both signalled to the user and stored in the
+# result @warnings (A1/B8-style actionable notices). Comparable-selection
+# filtering (B5) is expected behaviour, so it records without signalling.
+.smf_tuning_warning <- function(code, message, evidence=list(), signal=TRUE) {
+  rec <- smf_warning_record(code, message, severity="warning", evidence=evidence)
+  if (isTRUE(signal)) .smf_signal_warning(rec)
+  rec
+}
+
+.smf_attach_tuning_warnings <- function(x, warnings) {
+  if (length(warnings)) attr(x, "smf_warnings") <- c(attr(x, "smf_warnings"), warnings)
+  x
+}
+
 .smf_finalize_tuning <- function(tuning, space, archive, objectives, resamples, warnings=list(), provenance=list()) {
   dirs <- .smf_objective_directions(objectives); obj_names <- names(dirs)
-  valid <- archive[stats::complete.cases(archive[obj_names]),,drop=FALSE]
+  attr(archive, "smf_warnings") <- NULL
+  # B5: selection and the Pareto set may only compare rows evaluated on a
+  # comparable basis. Racing archives mix per-fold rows (status="active",
+  # n_folds=1) with per-configuration aggregates over different numbers of
+  # folds; halving/Hyperband archives mix stages/resources. Selecting the
+  # minimum over all rows rewards partial evaluations (e.g. a single lucky
+  # fold or the minimum resource). Restrict to complete rows at the maximum
+  # resource and maximum fold count actually attained.
+  complete <- stats::complete.cases(archive[obj_names])
+  eligible <- complete
+  basis <- list()
+  if ("status" %in% names(archive)) {
+    eligible <- eligible & !(archive$status %in% "active")
+    basis$excluded_status <- "active"
+  }
+  if ("resource_value" %in% names(archive) && any(eligible & is.finite(archive$resource_value))) {
+    max_resource <- max(archive$resource_value[eligible], na.rm=TRUE)
+    eligible <- eligible & is.finite(archive$resource_value) & archive$resource_value == max_resource
+    basis$max_resource_value <- max_resource
+  }
+  if ("n_folds" %in% names(archive) && any(eligible & is.finite(archive$n_folds))) {
+    max_folds <- max(archive$n_folds[eligible], na.rm=TRUE)
+    eligible <- eligible & is.finite(archive$n_folds) & archive$n_folds == max_folds
+    basis$max_n_folds <- max_folds
+  }
+  archive$selection_eligible <- eligible
+  excluded <- sum(complete & !eligible)
+  if (excluded > 0L) {
+    warnings <- c(warnings, list(.smf_tuning_warning(
+      "TUNING_SELECTION_COMPARABLE_ONLY",
+      paste0("Selection/Pareto restricted to ", sum(eligible), " comparable archive row(s); ",
+             excluded, " complete but partial row(s) (per-fold, fewer folds, or lower resource) were excluded from selection."),
+      evidence=c(list(eligible_n=sum(eligible), excluded_partial_n=excluded), basis),
+      signal=FALSE)))
+  }
+  valid <- archive[eligible,,drop=FALSE]
   pareto <- if (length(obj_names)>1L && nrow(valid)) smf_pareto_front(valid,obj_names,dirs) else valid
   selected <- NULL
   if (nrow(valid)) {
@@ -266,15 +315,93 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
   TuningResult(spec=tuning,search_space=space,archive=archive,selected=selected,pareto=pareto,
     decision_rule=tuning@decision_rule,inner_resampling=resamples,
     split_hashes=lapply(resamples@splits,function(s)s@hash),warnings=warnings,
-    provenance=c(list(method=tuning@method,backend=tuning@backend,selection_estimate="inner_resampling",final_test_used=FALSE),provenance))
+    provenance=c(list(method=tuning@method,backend=tuning@backend,selection_estimate="inner_resampling",final_test_used=FALSE,
+                      selection_basis=basis,selection_eligible_n=sum(eligible),selection_excluded_partial_n=excluded),provenance))
+}
+
+# Random configurations with an explicit notice when deduplication leaves
+# fewer unique configurations than requested (A1: a small discrete space
+# silently returned less than the budget).
+.smf_random_configs <- function(space, n, seed) {
+  out <- smf_search_random(space, n, seed)
+  if (nrow(out) < n) {
+    out <- .smf_attach_tuning_warnings(out, list(.smf_tuning_warning(
+      "RANDOM_SEARCH_UNIQUE_BELOW_BUDGET",
+      paste0("Random search requested ", n, " configuration(s) but only ", nrow(out),
+             " unique configuration(s) were drawn; the search space may be discrete and smaller than the budget."),
+      evidence=list(requested_n=as.integer(n), unique_n=nrow(out)))))
+  }
+  out
+}
+
+# Encode a grid for space-filling subset selection: numeric columns scaled
+# to [0,1], categorical columns by level position, NA (inactive conditional
+# parameter) at the centre.
+.smf_grid_encode <- function(g) {
+  cols <- lapply(g, function(z) {
+    if (is.numeric(z) || is.logical(z)) {
+      z <- as.numeric(z); rng <- range(z, na.rm=TRUE)
+      out <- if (diff(rng) == 0) rep(0, length(z)) else (z - rng[[1]]) / diff(rng)
+    } else {
+      lev <- unique(as.character(z[!is.na(z)]))
+      out <- if (length(lev) <= 1L) rep(0, length(z)) else (match(as.character(z), lev) - 1) / (length(lev) - 1)
+    }
+    out[is.na(out)] <- 0.5
+    out
+  })
+  do.call(cbind, cols)
+}
+
+# Deterministic greedy maximin (farthest-point) subset of a grid, seeded
+# first pick. Unlike head(grid, budget) -- which, because expand.grid()
+# varies the first parameter fastest, evaluates only the first level of the
+# last parameter(s) -- this spreads the budget over the whole grid (A1).
+.smf_grid_subset <- function(g, budget, seed) {
+  n <- nrow(g)
+  if (budget >= n) return(list(rows=seq_len(n), sampling="full_grid"))
+  if (n > 5000L || budget > 1000L) {
+    rows <- smf_with_seed(seed, sample.int(n, budget))
+    return(list(rows=sort(rows), sampling="random"))
+  }
+  x <- .smf_grid_encode(g)
+  first <- smf_with_seed(seed, sample.int(n, 1L))
+  selected <- first
+  min_dist <- sqrt(rowSums((sweep(x, 2L, x[first, ], "-"))^2))
+  min_dist[first] <- -Inf
+  while (length(selected) < budget) {
+    nxt <- which.max(min_dist)
+    selected <- c(selected, nxt)
+    d <- sqrt(rowSums((sweep(x, 2L, x[nxt, ], "-"))^2))
+    min_dist <- pmin(min_dist, d)
+    min_dist[selected] <- -Inf
+  }
+  list(rows=sort(selected), sampling="maximin")
 }
 
 .smf_candidate_configs <- function(space,tuning) {
   if (tuning@method=="grid") {
     g <- smf_search_grid(space, levels=tuning@parameters$levels %||% 5L, max_size=tuning@parameters$max_grid_size %||% 10000L)
-    return(head(g,tuning@budget))
+    if (tuning@budget >= nrow(g)) {
+      if (tuning@budget > nrow(g)) {
+        g <- .smf_attach_tuning_warnings(g, list(.smf_tuning_warning(
+          "GRID_BUDGET_EXCEEDS_GRID",
+          paste0("Grid budget (", tuning@budget, ") exceeds the grid size (", nrow(g),
+                 "); all grid configurations will be evaluated and the remaining budget is unused."),
+          evidence=list(budget=tuning@budget, grid_size=nrow(g)))))
+      }
+      return(g)
+    }
+    sub <- .smf_grid_subset(g, tuning@budget, tuning@seed)
+    out <- g[sub$rows,,drop=FALSE]; rownames(out) <- NULL
+    return(.smf_attach_tuning_warnings(out, list(.smf_tuning_warning(
+      "GRID_BUDGET_BELOW_GRID",
+      paste0("Grid budget (", tuning@budget, ") is smaller than the grid (", nrow(g),
+             " configurations); a ", sub$sampling, " subset of ", nrow(out),
+             " configuration(s) spread over the whole grid was sampled instead of truncating the grid in order. ",
+             "Increase the budget to evaluate the full grid."),
+      evidence=list(budget=tuning@budget, grid_size=nrow(g), sampled_n=nrow(out), sampling=sub$sampling)))))
   }
-  smf_search_random(space,tuning@budget,tuning@seed)
+  .smf_random_configs(space,tuning@budget,tuning@seed)
 }
 
 .smf_tune_standard <- function(spec,data,space,tuning,resamples,objectives) {
@@ -283,7 +410,7 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
     start <- proc.time()[[3]]; cfg <- as.list(cfgs[i,,drop=FALSE]); ev <- .smf_eval_config_resamples(spec,data,resamples,cfg,objectives)
     out[[i]] <- .smf_archive_row(cfg,ev$values,i,proc.time()[[3]]-start,list(n_folds=length(resamples@splits)))
   }
-  do.call(rbind,out)
+  .smf_attach_tuning_warnings(do.call(rbind,out), attr(cfgs, "smf_warnings"))
 }
 
 .smf_primary_loss <- function(values, objective) {
@@ -292,7 +419,7 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
 }
 
 .smf_tune_racing <- function(spec,data,space,tuning,resamples,objectives) {
-  cfgs <- smf_search_random(space,tuning@budget,tuning@seed); active <- seq_len(nrow(cfgs)); hist <- list(); alpha <- tuning@parameters$alpha %||% 0.10
+  cfgs <- .smf_random_configs(space,tuning@budget,tuning@seed); active <- seq_len(nrow(cfgs)); hist <- list(); alpha <- tuning@parameters$alpha %||% 0.10
   min_folds <- max(2L,as.integer(tuning@parameters$min_folds %||% 2L)); primary <- objectives[[1]]; fold_values <- vector("list",nrow(cfgs))
   for (f in seq_along(resamples@splits)) {
     for (i in active) {
@@ -314,13 +441,14 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
       if (!length(survivors)) survivors <- best_i
       active <- survivors
     }
-    if(length(active)==1L && f>=min_folds) break
+    # B5: do not stop at a sole survivor; evaluate it on every remaining
+    # fold so its aggregate is a full-fold estimate, not a partial mean.
   }
   # Add one aggregate record per configuration evaluated at least once.
   # Aggregate rows share the per-fold schema (stage=NA) so the final rbind is
   # homogeneous (derived fix 1.0.0+).
   agg <- lapply(seq_len(nrow(cfgs)),function(i){ z<-fold_values[[i]]; if(is.null(z)||!nrow(z))return(NULL); vals=tapply(z$value,z$metric,mean,na.rm=TRUE); .smf_archive_row(as.list(cfgs[i,,drop=FALSE]),vals,100000L+i,NA_real_,list(stage=NA_integer_,n_folds=length(unique(z$fold)),status=if(i%in%active)"survivor" else "eliminated")) })
-  do.call(rbind,c(hist,Filter(Negate(is.null),agg)))
+  .smf_attach_tuning_warnings(do.call(rbind,c(hist,Filter(Negate(is.null),agg))), attr(cfgs, "smf_warnings"))
 }
 
 .smf_encode_configs <- function(df, space) {
@@ -357,8 +485,8 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
 
 .smf_tune_bayesian <- function(spec,data,space,tuning,resamples,objectives) {
   primary<-objectives[[1]]; init_n<-min(tuning@budget,max(5L,as.integer(tuning@parameters$initial %||% max(5L,2L*length(space@parameters)))))
-  cfgs<-smf_search_random(space,init_n,tuning@seed); archive<-list()
-  eval_cfg<-function(cfg,i){ st<-proc.time()[[3]]; ev<-.smf_eval_config_resamples(spec,data,resamples,cfg,objectives); .smf_archive_row(cfg,ev$values,i,proc.time()[[3]]-st,list(acquisition=if(i<=init_n)"initial" else "expected_improvement")) }
+  cfgs<-.smf_random_configs(space,init_n,tuning@seed); archive<-list()
+  eval_cfg<-function(cfg,i){ st<-proc.time()[[3]]; ev<-.smf_eval_config_resamples(spec,data,resamples,cfg,objectives); .smf_archive_row(cfg,ev$values,i,proc.time()[[3]]-st,list(n_folds=length(resamples@splits),acquisition=if(i<=init_n)"initial" else "expected_improvement")) }
   for(i in seq_len(nrow(cfgs))) archive[[i]]<-eval_cfg(as.list(cfgs[i,,drop=FALSE]),i)
   if(tuning@budget>init_n) for(i in seq.int(init_n+1L,tuning@budget)) {
     ar<-do.call(rbind,archive); x<-.smf_encode_configs(ar[names(space@parameters)],space); y<-ar[[primary@name]]; if(primary@direction=="maximize")y<--y
@@ -366,7 +494,7 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
     best<-min(y,na.rm=TRUE); z<-(best-pr$mean)/pmax(pr$sd,1e-12); ei<-(best-pr$mean)*stats::pnorm(z)+pr$sd*stats::dnorm(z); pick<-which.max(ei)
     archive[[i]]<-eval_cfg(as.list(pool[pick,,drop=FALSE]),i)
   }
-  do.call(rbind,archive)
+  .smf_attach_tuning_warnings(do.call(rbind,archive), attr(cfgs, "smf_warnings"))
 }
 
 .smf_resource_param <- function(space,tuning) {
@@ -377,19 +505,22 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
 }
 
 .smf_tune_halving_bracket <- function(spec,data,space,tuning,resamples,objectives,n_configs,min_resource,max_resource,eta,bracket=1L) {
-  resource<-.smf_resource_param(space,tuning); cfgs<-smf_search_random(space,n_configs,tuning@seed+bracket); active<-seq_len(nrow(cfgs)); stage<-0L; archive<-list(); trial<-0L; r<-min_resource; primary<-objectives[[1]]
+  resource<-.smf_resource_param(space,tuning); cfgs<-.smf_random_configs(space,n_configs,tuning@seed+bracket); active<-seq_len(nrow(cfgs)); stage<-0L; archive<-list(); trial<-0L; r<-min_resource; primary<-objectives[[1]]
   while(length(active)>0L && r<=max_resource) {
     stage<-stage+1L
     vals<-numeric(length(active))
-    for(k in seq_along(active)) {i<-active[[k]]; cfg<-as.list(cfgs[i,,drop=FALSE]); cfg[[resource]]<-as.integer(round(r)); st<-proc.time()[[3]]; ev<-.smf_eval_config_resamples(spec,data,resamples,cfg,objectives); trial<-trial+1L; archive[[trial]]<-.smf_archive_row(cfg,ev$values,trial,proc.time()[[3]]-st,list(stage=stage,bracket=bracket,resource_value=r)); vals[[k]]<-.smf_primary_loss(ev$values,primary)}
-    if(length(active)==1L||r>=max_resource)break
+    for(k in seq_along(active)) {i<-active[[k]]; cfg<-as.list(cfgs[i,,drop=FALSE]); cfg[[resource]]<-as.integer(round(r)); st<-proc.time()[[3]]; ev<-.smf_eval_config_resamples(spec,data,resamples,cfg,objectives); trial<-trial+1L; archive[[trial]]<-.smf_archive_row(cfg,ev$values,trial,proc.time()[[3]]-st,list(stage=stage,bracket=bracket,resource_value=r,n_folds=length(resamples@splits))); vals[[k]]<-.smf_primary_loss(ev$values,primary)}
+    if(r>=max_resource)break
+    # B5: a sole survivor is still promoted to max_resource, so the
+    # selected row is evaluated at the full resource, not an early stage.
     keep<-max(1L,floor(length(active)/eta)); active<-active[order(vals)][seq_len(keep)]; r<-min(max_resource,r*eta)
   }
-  do.call(rbind,archive)
+  .smf_attach_tuning_warnings(do.call(rbind,archive), attr(cfgs, "smf_warnings"))
 }
 
 .smf_tune_halving <- function(spec,data,space,tuning,resamples,objectives) {
   eta<-as.numeric(tuning@parameters$eta %||% 3)
+  if (!is.finite(eta) || eta <= 1) .smf_abort("RESOURCE_ETA_INVALID","Successive halving/Hyperband eta must be greater than 1.",class="smf_tuning_error")
   resource <- .smf_resource_param(space,tuning); domain <- space@parameters[[resource]]
   default_min <- if (!is.null(domain$lower)) domain$lower else min(as.numeric(domain$values),na.rm=TRUE)
   default_max <- if (!is.null(domain$upper)) domain$upper else max(as.numeric(domain$values),na.rm=TRUE)
@@ -398,7 +529,7 @@ smf_select_compromise <- function(data, objectives, directions, rule) {
   if(tuning@method=="successive_halving") return(.smf_tune_halving_bracket(spec,data,space,tuning,resamples,objectives,tuning@budget,minr,maxr,eta,1L))
   smax<-floor(log(maxr/minr,base=eta)); all<-list()
   for(s in 0:smax){ n<-ceiling((smax+1)/(s+1)*eta^s); r<-maxr*eta^(-s); all[[length(all)+1L]]<-.smf_tune_halving_bracket(spec,data,space,tuning,resamples,objectives,n,r,maxr,eta,s+1L)}
-  do.call(rbind,all)
+  .smf_attach_tuning_warnings(do.call(rbind,all), do.call(c, lapply(all, function(z) attr(z, "smf_warnings"))))
 }
 
 #' Tune an arbitrary objective callback using package-native search algorithms
@@ -411,7 +542,7 @@ smf_tune_objective <- function(search_space, tuning, evaluator) {
   if(!tuning@method %in% c("grid","random")) .smf_abort("OBJECTIVE_METHOD_REQUIRES_MODEL","Racing and Bayesian methods require managed resampling through smf_tune().",class="smf_tuning_error")
   for(i in seq_len(nrow(cfgs))){cfg<-as.list(cfgs[i,,drop=FALSE]);st<-proc.time()[[3]];val<-evaluator(cfg);if(is.null(names(val)))names(val)<-.smf_objective_names(objectives);rows[[i]]<-.smf_archive_row(cfg,val,i,proc.time()[[3]]-st)}
   dummy<-ResampleCollection(method="objective",splits=list(),seed=tuning@seed,source_spec=NULL,design=NULL,manifest_hash=smf_hash(list(method="objective",seed=tuning@seed)),diagnostics=list(),nested=list())
-  .smf_finalize_tuning(tuning,search_space,do.call(rbind,rows),objectives,dummy,provenance=list(callback=TRUE))
+  .smf_finalize_tuning(tuning,search_space,do.call(rbind,rows),objectives,dummy,warnings=attr(cfgs,"smf_warnings") %||% list(),provenance=list(callback=TRUE))
 }
 
 #' Tune model hyperparameters using design-aware inner resampling
@@ -443,7 +574,7 @@ smf_tune <- function(spec, data, search_space, tuning=smf_tuning_spec(), resampl
     successive_halving=.smf_tune_halving(spec,data,search_space,tuning,resamples,objectives),
     hyperband=.smf_tune_halving(spec,data,search_space,tuning,resamples,objectives),
     .smf_abort("TUNING_METHOD_UNSUPPORTED",paste0("Unsupported tuning method: ",tuning@method),class="smf_tuning_error"))
-  .smf_finalize_tuning(tuning,search_space,archive,objectives,resamples,provenance=list(data_hash=smf_data_hash(data),nested=FALSE))
+  .smf_finalize_tuning(tuning,search_space,archive,objectives,resamples,warnings=attr(archive,"smf_warnings") %||% list(),provenance=list(data_hash=smf_data_hash(data),nested=FALSE))
 }
 
 #' Perform nested model selection with separate selection and generalization estimates

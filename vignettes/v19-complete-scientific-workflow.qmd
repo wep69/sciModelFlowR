@@ -684,3 +684,35 @@ Assemble dataset hashes, specifications, split manifests, tuning archives, bench
 # Appendix B. One final reproducibility rule
 
 The workflow is complete only when another analyst can identify which data were development data, which observations supplied final evidence, which transformations were learned in each partition, which model-selection rule was used, and which software state produced the reported numbers. Reproducibility therefore includes both executable artifacts and scientific role labels. A perfectly reproducible analysis with an invalid validation boundary remains scientifically weak; a scientifically sound design without preserved code and manifests remains difficult to verify. `sciModelFlowR` treats both dimensions as part of the same release contract.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because the complete workflow is a long sequential pipeline with tuning and benchmarking stages; the compact end-to-end core fit below exercises the same declaration-to-metrics path at teaching scale.
+
+```{r}
+#| label: fase5b-v19
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_linear_regression")
+spec <- smf_experiment_spec(
+  task = smf_task_spec("regression", "yield"),
+  data = smf_data_spec("yield", c("nitrogen", "rainfall", "soil_n"),
+                       id_column = "obs_id"),
+  design = smf_design_spec(id_column = "obs_id"),
+  preprocessing = smf_preprocess_spec("median", center = TRUE, scale = TRUE),
+  resampling = smf_resampling_spec("holdout", train_prop = 0.80, seed = 260915L),
+  model = smf_model_spec("linear_regression", "stats"),
+  metrics = list(smf_metric_spec("rmse"))
+)
+fit <- smf_fit_experiment(spec, d)
+fit@metrics
+substr(smf_hash(spec), 1, 16)
+```

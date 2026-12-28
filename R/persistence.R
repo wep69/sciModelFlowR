@@ -41,10 +41,51 @@ smf_scalability_spec <- function(chunk_size=1000L, workers=1L, execution=c("sequ
 
 .smf_read_checksums <- function(path) {
   f<-file.path(path,"checksums.sha256"); if(!file.exists(f)) .smf_abort("BUNDLE_CHECKSUMS_MISSING","Bundle has no checksums.sha256.",class="smf_persistence_error")
+  .smf_assert_not_symlink(f,"checksums file")
   lines<-readLines(f,warn=FALSE); lines<-lines[nzchar(lines)]
   m<-regexec("^([0-9a-fA-F]{64})  (.+)$",lines); parts<-regmatches(lines,m)
   if(any(lengths(parts)!=3L)) .smf_abort("BUNDLE_CHECKSUM_FORMAT","checksums.sha256 has an invalid line.",class="smf_persistence_error")
-  data.frame(sha256=vapply(parts,`[[`,character(1),2),file=vapply(parts,`[[`,character(1),3),stringsAsFactors=FALSE)
+  files<-vapply(parts,`[[`,character(1),3)
+  # Every listed path must be confined to the bundle: no absolute paths, no
+  # ".." or "." components, no backslash separators. A checksum entry must
+  # never make validation hash (or later code read) a file outside the bundle.
+  files<-vapply(files,.smf_relative_subpath,character(1),what="checksum entry")
+  if(anyDuplicated(files)) .smf_abort("BUNDLE_CHECKSUM_DUPLICATE","checksums.sha256 lists a file more than once.",evidence=list(files=unique(files[duplicated(files)])),class="smf_persistence_error")
+  data.frame(sha256=vapply(parts,`[[`,character(1),2),file=files,stringsAsFactors=FALSE)
+}
+
+# The bundle is a closed format: these are the only files a bundle may carry.
+# Anything else present on disk is treated as opaque/unsafe state, whatever
+# the (unsigned) manifest claims.
+.smf_bundle_base_files <- c("manifest.json","spec.json","schema.json","preprocessing.json","labels.json","run_manifest.json","README.md","checksums.sha256")
+.smf_bundle_portable_files <- c("model/model_state.json","features.json")
+.smf_bundle_opaque_files <- c("model/model.rds","features.rds","calibration.rds")
+
+# Relative paths of every regular file actually present in the bundle.
+# Internal symlinks are refused: a symlinked file or directory would let
+# bundle contents point outside the bundle root.
+.smf_bundle_present_files <- function(path) {
+  files<-list.files(path,recursive=TRUE,full.names=TRUE,all.files=TRUE,no..=TRUE)
+  files<-files[file.info(files)$isdir %in% FALSE]
+  if(!length(files)) return(character())
+  root<-normalizePath(path,winslash="/",mustWork=TRUE)
+  # Lexical relative paths from the listing itself (normalizePath would
+  # resolve a symlinked file to its target and hide where it sits).
+  root_lex<-sub("/+$","",chartr("\\","/",path))
+  rel<-substring(chartr("\\","/",files),nchar(root_lex)+2L)
+  canonical<-normalizePath(files,winslash="/",mustWork=TRUE)
+  canonical_rel<-ifelse(startsWith(canonical,paste0(root,"/")),substring(canonical,nchar(root)+2L),NA_character_)
+  bad<-is.na(canonical_rel) | canonical_rel!=rel
+  if(any(bad)) .smf_abort("BUNDLE_SYMLINK_REJECTED",paste0("Bundle contains symlinked or out-of-bundle files: ",paste(rel[bad],collapse=", "),"."),evidence=list(files=rel[bad]),class="smf_security_error")
+  sort(rel)
+}
+
+# Opaque/unsafe components are derived from the files present, never from
+# manifest flags: any serialized R state (.rds) or any file outside the
+# portable allowlist requires explicit trust before loading.
+.smf_bundle_unsafe_components <- function(present) {
+  known<-c(.smf_bundle_base_files,.smf_bundle_portable_files,.smf_bundle_opaque_files)
+  sort(unique(c(present[grepl("\\.rds$",present,ignore.case=TRUE)],setdiff(present,known))))
 }
 
 .smf_version_major <- function(x) suppressWarnings(as.integer(strsplit(as.character(x),"\\.",fixed=FALSE)[[1]][1]))
@@ -96,8 +137,8 @@ smf_scalability_spec <- function(chunk_size=1000L, workers=1L, execution=c("sequ
   "# sciModelFlowR inference bundle\n\n",
   "Bundle schema: `",manifest$bundle_schema_version,"`\n\n",
   "Model storage: `",manifest$model_storage,"`\n\n",
-  if(isTRUE(manifest$unsafe)) "This bundle contains opaque serialized R state. Loading the model requires explicit `trusted = TRUE` after checksum validation.\n" else "This bundle uses the portable safe-state path supported by sciModelFlowR.\n",
-  "\nChecksums must be validated before any model state is loaded.\n"
+  if(isTRUE(manifest$unsafe)) "This bundle contains opaque serialized R state. Loading the model requires explicit `trusted = TRUE`; that requirement is derived from the serialized files present in the bundle, not from manifest flags.\n" else "This bundle uses the portable safe-state path supported by sciModelFlowR.\n",
+  "\nChecksums are validated before any model state is loaded. Checksums detect corruption or accidental modification; they are not a signature and do not authenticate the bundle's origin, because anyone who alters a bundle can recompute them. Only load opaque bundles from sources you trust.\n"
 )
 
 #' Save a validated inference bundle
@@ -131,18 +172,54 @@ smf_save_bundle <- function(result, path, mode=c("auto","portable","opaque"), ov
 }
 
 #' Validate bundle checksums and compatibility before loading
+#'
+#' Validation is exact: every file present in the bundle must be listed in
+#' `checksums.sha256` and every listed file must be present, with confined
+#' relative paths and no symlinks. Unsafe (opaque) components are derived
+#' from the files present -- any `.rds` file or any file outside the portable
+#' allowlist -- never from the unsigned manifest flags. Checksums detect
+#' corruption; they are not a signature and do not authenticate origin.
 #' @export
 smf_validate_bundle <- function(path, strict=TRUE) {
-  path<-normalizePath(path,mustWork=TRUE); req<-c("manifest.json","spec.json","schema.json","preprocessing.json","labels.json","run_manifest.json","README.md","checksums.sha256")
-  missing<-req[!file.exists(file.path(path,req))]; if(length(missing)) .smf_abort("BUNDLE_FILES_MISSING",paste0("Bundle is missing: ",paste(missing,collapse=", "),"."),class="smf_persistence_error")
-  manifest<-.smf_read_json_list(file.path(path,"manifest.json")); cs<-.smf_read_checksums(path)
-  actual<-vapply(cs$file,function(rel){p<-file.path(path,rel); if(!file.exists(p))NA_character_ else .smf_file_sha256(p)},character(1)); ok<-!is.na(actual) & tolower(actual)==tolower(cs$sha256)
+  path<-normalizePath(path,mustWork=TRUE)
+  if(!dir.exists(path)) .smf_abort("BUNDLE_NOT_DIRECTORY","Bundle path is not a directory.",class="smf_persistence_error")
+  present<-.smf_bundle_present_files(path)
+  missing<-setdiff(.smf_bundle_base_files,present)
+  if(length(missing)) .smf_abort("BUNDLE_FILES_MISSING",paste0("Bundle is missing: ",paste(missing,collapse=", "),"."),class="smf_persistence_error")
+  manifest<-.smf_read_json_list(file.path(path,"manifest.json"))
+  if(!is.list(manifest)) .smf_abort("BUNDLE_MANIFEST_INVALID","Bundle manifest.json is not a JSON object.",class="smf_persistence_error")
+  storage<-manifest$model_storage
+  if(!is.character(storage) || length(storage)!=1L || !(storage %in% c("portable","opaque")))
+    .smf_abort("BUNDLE_MODEL_STORAGE_UNKNOWN",paste0("Bundle manifest declares unknown model_storage '",paste(storage,collapse=","),"'; refusing to guess how to load model state."),evidence=list(model_storage=storage),class="smf_security_error")
+  cs<-.smf_read_checksums(path)
+  # Exact set: unlisted present files and listed-but-absent files both fail,
+  # so deleting checksum lines cannot hide opaque state from validation.
+  unlisted<-setdiff(setdiff(present,"checksums.sha256"),cs$file)
+  absent<-setdiff(cs$file,present)
+  if(length(unlisted) || length(absent))
+    .smf_abort("BUNDLE_CHECKSUM_SET_MISMATCH",
+      paste0("Bundle files and checksums.sha256 do not match exactly.",
+        if(length(unlisted)) paste0(" Present but not listed: ",paste(unlisted,collapse=", "),".") else "",
+        if(length(absent)) paste0(" Listed but not present: ",paste(absent,collapse=", "),".") else ""),
+      evidence=list(unlisted=unlisted,absent=absent),class="smf_persistence_error")
+  actual<-vapply(cs$file,function(rel) .smf_file_sha256(file.path(path,rel)),character(1))
+  ok<-tolower(actual)==tolower(cs$sha256)
   if(any(!ok)) .smf_abort("BUNDLE_CHECKSUM_MISMATCH",paste0("Bundle checksum verification failed for: ",paste(cs$file[!ok],collapse=", "),"."),evidence=list(files=cs$file[!ok]),class="smf_persistence_error")
+  # The declared storage must cohere with the state files actually present.
+  required_state<-if(storage=="portable") .smf_bundle_portable_files else c("model/model.rds","features.rds")
+  missing_state<-setdiff(required_state,present)
+  if(length(missing_state)) .smf_abort("BUNDLE_FILES_MISSING",paste0("Bundle declares model_storage='",storage,"' but is missing: ",paste(missing_state,collapse=", "),"."),class="smf_persistence_error")
   current_major<-.smf_version_major(.smf_bundle_schema_version); bundle_major<-.smf_version_major(manifest$bundle_schema_version)
   compat<-list(schema_major_compatible=identical(current_major,bundle_major),bundle_schema_version=manifest$bundle_schema_version,current_schema_version=.smf_bundle_schema_version,package_version=manifest$package_version,backend=manifest$backend,backend_version=manifest$backend_version)
   if(!isTRUE(compat$schema_major_compatible) && isTRUE(strict)) .smf_abort("BUNDLE_SCHEMA_MAJOR_INCOMPATIBLE",paste0("Bundle schema ",manifest$bundle_schema_version," is incompatible with reader schema ",.smf_bundle_schema_version,". Use an explicit migration step before loading."),evidence=compat,class="smf_persistence_error")
-  unsafe<-if(isTRUE(manifest$unsafe)) c("model/model.rds","features.rds","calibration.rds") else character(); unsafe<-unsafe[file.exists(file.path(path,unsafe))]
-  BundleValidationResult(valid=all(ok)&&isTRUE(compat$schema_major_compatible),path=path,manifest=manifest,checksums=data.frame(file=cs$file,expected=cs$sha256,actual=actual,valid=ok,stringsAsFactors=FALSE),compatibility=compat,unsafe_components=unsafe,warnings=list())
+  unsafe<-.smf_bundle_unsafe_components(present)
+  warnings<-list()
+  if(!identical(isTRUE(manifest$unsafe),length(unsafe)>0L))
+    warnings[[length(warnings)+1L]]<-smf_warning_record("BUNDLE_MANIFEST_UNSAFE_MISMATCH",
+      "Manifest 'unsafe' flag disagrees with the files present in the bundle; the files present govern the trust requirement.",
+      "high",evidence=list(manifest_unsafe=isTRUE(manifest$unsafe),unsafe_components=unsafe),
+      suggested_action="Treat the bundle as untrusted unless its source is known; checksums do not authenticate origin.")
+  BundleValidationResult(valid=all(ok)&&isTRUE(compat$schema_major_compatible),path=path,manifest=manifest,checksums=data.frame(file=cs$file,expected=cs$sha256,actual=actual,valid=ok,stringsAsFactors=FALSE),compatibility=compat,unsafe_components=unsafe,warnings=warnings)
 }
 
 .smf_read_portable_feature <- function(path) {
@@ -157,17 +234,26 @@ smf_validate_bundle <- function(path, strict=TRUE) {
 }
 
 #' Load an inference bundle after checksum and trust checks
+#'
+#' If the bundle contains opaque serialized R state (any `.rds` file, or any
+#' file outside the portable allowlist -- derived from the files present, not
+#' from manifest flags), loading requires explicit `trusted = TRUE`.
+#' Checksums detect corruption; they are not a signature and do not
+#' authenticate the bundle's origin.
 #' @export
 smf_load_bundle <- function(path, trusted=FALSE) {
   val<-smf_validate_bundle(path,strict=TRUE); manifest<-val@manifest
-  if(isTRUE(manifest$unsafe) && !isTRUE(trusted)) .smf_abort("UNTRUSTED_BUNDLE","This bundle contains opaque serialized R state. Checksum verification succeeded, but loading requires explicit trusted=TRUE because serialization is not treated as a safe interchange format.",evidence=list(unsafe_components=val@unsafe_components),class="smf_security_error")
+  if(length(val@unsafe_components) && !isTRUE(trusted)) .smf_abort("UNTRUSTED_BUNDLE","This bundle contains opaque serialized R state. Checksum verification succeeded, but checksums do not authenticate origin and loading requires explicit trusted=TRUE because serialization is not treated as a safe interchange format.",evidence=list(unsafe_components=val@unsafe_components),class="smf_security_error")
   spec<-smf_from_json(file.path(path,"spec.json")); pre<-smf_from_json(file.path(path,"preprocessing.json")); schema<-.smf_read_json_list(file.path(path,"schema.json")); labels<-.smf_read_json_list(file.path(path,"labels.json"))
   if(identical(manifest$model_storage,"portable")) {
-    st<-.smf_read_json_list(file.path(path,"model","model_state.json")); model<-.smf_make_portable_adapter(st); features<-.smf_read_portable_feature(path); calibration<-NULL; safe<-TRUE
+    st<-.smf_read_json_list(file.path(path,"model","model_state.json")); model<-.smf_make_portable_adapter(st); features<-.smf_read_portable_feature(path); calibration<-NULL
+    safe<-!length(val@unsafe_components)
   } else {
-    model<-readRDS(file.path(path,"model","model.rds")); features<-if(file.exists(file.path(path,"features.rds")))readRDS(file.path(path,"features.rds")) else NULL; calibration<-if(file.exists(file.path(path,"calibration.rds")))readRDS(file.path(path,"calibration.rds")) else NULL; safe<-FALSE
+    # model_storage is whitelisted to "opaque" here by validation, and the
+    # trust gate above has already required trusted=TRUE for the .rds state.
+    model<-readRDS(file.path(path,"model","model.rds")); features<-readRDS(file.path(path,"features.rds")); calibration<-if(file.exists(file.path(path,"calibration.rds")))readRDS(file.path(path,"calibration.rds")) else NULL; safe<-FALSE
   }
-  InferenceBundle(path=normalizePath(path,mustWork=TRUE),manifest=manifest,spec=spec,task=spec@task,preprocessing=pre,features=features,model=model,calibration=calibration,schema=schema,labels=labels,safe=safe,provenance=list(validation=smf_to_list(val),trusted=isTRUE(trusted)))
+  InferenceBundle(path=normalizePath(path,mustWork=TRUE),manifest=manifest,spec=spec,task=spec@task,preprocessing=pre,features=features,model=model,calibration=calibration,schema=schema,labels=labels,safe=safe,provenance=list(validation=smf_to_list(val),trusted=isTRUE(trusted),unsafe_components=val@unsafe_components))
 }
 
 .smf_bundle_schema_check <- function(bundle,new_data,strict=TRUE) {

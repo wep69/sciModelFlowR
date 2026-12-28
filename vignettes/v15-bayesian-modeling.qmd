@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.7.0`  
-**Status:** implementation-complete; runtime and numerical validation deferred to the consolidated local validation campaign.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.7.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > Examples use the public package API. Heavy Bayesian backends are optional. Frozen Gold datasets are simulated validation material, not empirical evidence.
 
@@ -548,3 +548,30 @@ Record the experimental unit, grouping, time or space structure, and external do
 ## Extended practice note 39: Training boundary
 
 All learned preprocessing, feature selection, model fitting and tuning must be restricted to development data. Calibration is a learned step and therefore cannot use final test outcomes. For version 0.7.0, document the function call, data role, assumptions, warning records, and the local validation test that would falsify an incorrect implementation. This practice keeps teaching examples aligned with the production API and prevents an attractive plot from becoming evidence without a reproducible statistical contract.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because NUTS/BART/GP routes use optional heavy backends (`brms`, `cmdstanr`, `dbarts`, `DiceKriging`); the conjugate-Gaussian reference fit below is core, closed-form, and deterministic given its seed.
+
+```{r}
+#| label: fase5b-v15
+#| eval: true
+library(sciModelFlowR)
+d <- smf_load_dataset("gold_bayesian_linear")
+spec <- smf_bayesian_spec(
+  priors = list(beta_mean = c(0, 0, 0), beta_sd = c(10, 10, 10),
+                sigma_shape = 2, sigma_rate = 1),
+  draws = 1000L, seed = 260917L
+)
+fit <- smf_bayes_fit(y ~ x1 + x2, data = d, bayesian = spec,
+                     backend = "conjugate_gaussian")
+smf_bayes_summary(fit)
+```

@@ -14,8 +14,8 @@ execute:
 ---
 
 **Package:** `sciModelFlowR`  
-**Version targeted:** `0.6.0`  
-**Status:** source-complete; runtime validation deferred to the consolidated local validation cycle.
+**Version targeted:** `1.1.0` (development; layer introduced in 0.6.0)  
+**Status:** development version; the executable check at the end of this vignette was run in isolation against this source tree (not a full Quarto render).
 
 > The code blocks are designed for local execution after optional Deep Learning backends are installed. The package does not require `torch`, `luz`, or `keras3` merely to load the core scientific workflow.
 
@@ -734,3 +734,26 @@ Multimodal and multitask models are especially vulnerable to hidden target leaka
 ## Architecture shape contracts are executable
 
 Architecture declarations are not labels attached after model construction. `smf_dl_train_tensor()` checks the input array against the architecture contract before training: MLP/AE/VAE expect a feature dimension; CNN1D and TCN expect channel × length; CNN2D and ViT expect channel × height × width; RNN/LSTM/GRU/Transformer expect sequence × feature after the observation dimension. This explicit contract prevents a common silent error in scientific applications, where spectral bands, time steps, channels, or image axes are transposed until a backend accepts them. When data require a different orientation, the analyst must transform it deliberately and record that transformation.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because this vignette sets `execute: eval: false` globally because training requires optional Deep Learning backends; architecture declaration is core. Note that some display snippets use older constructor arguments (for example `length=`/`filters=` in `smf_cnn1d()`) that the current API does not accept; they remain display-only and need a separate correction pass.
+
+```{r}
+#| label: fase5b-v12
+#| eval: true
+library(sciModelFlowR)
+mlp <- smf_mlp(input_dim = 12, hidden = c(32, 16), output_dim = 1,
+               dropout = 0.10)
+cnn1 <- smf_cnn1d(input_shape = 64, channels = c(8L, 16L),
+                  kernel_size = 5, output_dim = 1)
+c(mlp = class(mlp)[1], cnn1d = class(cnn1)[1])
+```

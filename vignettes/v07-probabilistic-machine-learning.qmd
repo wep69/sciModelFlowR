@@ -1,7 +1,7 @@
 ---
-title: "sciModelFlowR 0.3.0: Probabilistic Machine Learning"
+title: "sciModelFlowR 1.1.0: Probabilistic Machine Learning"
 vignette: >
-  %\VignetteIndexEntry{sciModelFlowR 0.3.0: Probabilistic Machine Learning}
+  %\VignetteIndexEntry{sciModelFlowR 1.1.0: Probabilistic Machine Learning}
   %\VignetteEngine{quarto::html}
   %\VignetteEncoding{UTF-8}
 format:
@@ -406,3 +406,27 @@ The main failure mode is reporting nominal 90% as if empirical coverage had alre
 Measurement variability increases with the predicted soil property. In a `sciModelFlowR` analysis, the first step is to translate this situation into an explicit prediction target and a validation unit. Use a distributional or quantile representation that can change spread with predictors. The important point is that the estimator is not allowed to redefine the scientific question after performance results are visible.
 
 The main failure mode is adding one global residual standard deviation to every point prediction. A defensible workflow stores the split or resampling geometry, fits all learned transformations only on analysis rows, and evaluates the relevant quantities on held-out observations. Compare interval widths across low- and high-variance regions. The evidence should be reported together with the model family, backend, probability or response scale, warnings, seed, and manifest hash. This keeps the result interpretable even if a different backend is evaluated later.
+
+## Executable check (package version 1.1.0)
+
+The chunk below is the only chunk in this vignette intended to execute when
+the vignette is rendered. It uses only the package core (no optional
+Suggests backend), fixed seeds where randomness is involved, and synthetic
+Gold data where data are needed; Gold data are validation fixtures, not
+empirical evidence. It was validated by extracting the chunk and running it
+in isolation against the 1.1.0 source tree; that check is not a full Quarto
+render of this vignette.
+
+The remaining code blocks stay display-only because the earlier blocks include function-name lists and a full experiment fit; the parametric-distribution arithmetic below is the core contract and needs no optional backend.
+
+```{r}
+#| label: fase5b-v07
+#| eval: true
+library(sciModelFlowR)
+pd <- smf_prediction_distribution(
+  "parametric",
+  payload = list(distribution = "normal", mean = c(50, 55), sd = c(3, 4))
+)
+smf_dist_mean(pd)
+smf_dist_interval(pd, level = 0.95)
+```

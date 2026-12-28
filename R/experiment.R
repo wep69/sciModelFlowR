@@ -95,16 +95,34 @@ smf_fit_experiment <- function(spec,data,split=NULL,calibration_data=NULL) {
   started<-proc.time()[[3]]
   smf_validate_schema(data,spec@data)
   design_warnings<-smf_validate_design(data,spec@design,spec@resampling)
-  resampling_warnings<-smf_validate_resampling_design(data,spec@resampling,spec@design,override=FALSE)
   audit<-smf_audit_data(data,spec@data,spec@design)
   blocking<-vapply(audit@quality_flags,function(w)identical(w@severity,"blocking"),logical(1))
   if(any(blocking)) .smf_abort("BLOCKING_DATA_AUDIT","Data audit identified a blocking scientific defect.",evidence=list(warnings=audit@quality_flags[blocking]),class="smf_leakage_error")
+  # A supplied split is judged by its geometry against the declared design
+  # (Fase 1, B3), not by the declared resampling method: a grouped split
+  # supplied under a holdout declaration is valid, and a row-wise split
+  # supplied under a group declaration is not. The method declaration only
+  # constrains splits this function generates itself.
+  resampling_warnings<-list()
   if(is.null(split)) {
+    resampling_warnings<-smf_validate_resampling_design(data,spec@resampling,spec@design,override=FALSE)
     if(!spec@resampling@method %in% c("holdout","stratified_holdout")) .smf_abort("MULTI_RESAMPLE_REQUIRES_RESAMPLE_EXPERIMENT","Use smf_resample_experiment() for multi-split resampling.")
     strata<-if(spec@resampling@method=="stratified_holdout")spec@resampling@strata else character()
-    split<-smf_holdout_split(data,spec@resampling@train_prop,strata,spec@design@id_column,spec@resampling@seed)
+    split<-smf_holdout_split(data,spec@resampling@train_prop,strata,.smf_primary_id_column(spec@data,spec@design),spec@resampling@seed)
   }
-  smf_validate_split(split,nrow(data)); train<-data[split@train_index,,drop=FALSE]; test<-data[split@test_index,,drop=FALSE]
+  primary_id<-.smf_primary_id_column(spec@data,spec@design)
+  geometry_warnings<-.smf_validate_split_design(data,spec@design,split,
+    id_columns=primary_id,override=FALSE)
+  # Store the fitted membership against the declared ID column so later
+  # external-overlap checks compare real development IDs, even when the
+  # supplied split carried only row indices.
+  if(length(primary_id)) split<-SplitRecord(id=split@id,method=split@method,
+    train_index=split@train_index,validation_index=split@validation_index,test_index=split@test_index,
+    train_ids=data[[primary_id]][split@train_index],
+    validation_ids=data[[primary_id]][split@validation_index],
+    test_ids=data[[primary_id]][split@test_index],
+    seed=split@seed,hash=split@hash,summary=split@summary)
+  train<-data[split@train_index,,drop=FALSE]; test<-data[split@test_index,,drop=FALSE]
   if (!is.null(calibration_data)) {
     id <- spec@design@id_column
     if (length(id) && id %in% names(calibration_data) && id %in% names(test) && length(intersect(calibration_data[[id]], test[[id]]))) {
@@ -113,11 +131,11 @@ smf_fit_experiment <- function(spec,data,split=NULL,calibration_data=NULL) {
   }
   smf_require_capability(spec@model@engine,.smf_task_capability(spec@task))
   core<-.smf_fit_supervised_partition(spec,train,test,calibration_data,seed=spec@reproducibility@seed)
-  all_warnings<-c(design_warnings,resampling_warnings,audit@quality_flags)
+  all_warnings<-c(design_warnings,resampling_warnings,geometry_warnings,audit@quality_flags)
   rec<-smf_backend_capabilities(spec@model@engine)
   meta<-.smf_make_meta(data,spec,split,backend=spec@model@engine,backend_version=if(length(rec$package)&&.smf_package_available(rec$package[[1]]))as.character(utils::packageVersion(rec$package[[1]])) else character(),warnings=all_warnings)
-  fit_result<-FitResult(meta=meta,model_spec=spec@model,preprocessing=core$preprocessor,features=core$feature_result,training_summary=list(n=core$model_n,task_kind=spec@task@kind,class_levels=core$adapter_fit$class_levels,imbalance=if(is.null(core$imbalance))NULL else smf_to_list(core$imbalance),calibration=core$calibration,calibration_n=core$calibration_n,calibration_split=if(is.null(core$calibration_split))NULL else smf_split_manifest(core$calibration_split)),backend_object=core$adapter_fit,predictors=core$predictors,target=spec@task@target)
-  ids<-if(length(spec@design@id_column))test[[spec@design@id_column]] else split@test_index
+  fit_result<-FitResult(meta=meta,model_spec=spec@model,preprocessing=core$preprocessor,features=core$feature_result,training_summary=list(n=core$model_n,id_column=primary_id,task_kind=spec@task@kind,class_levels=core$adapter_fit$class_levels,imbalance=if(is.null(core$imbalance))NULL else smf_to_list(core$imbalance),calibration=core$calibration,calibration_n=core$calibration_n,calibration_split=if(is.null(core$calibration_split))NULL else smf_split_manifest(core$calibration_split)),backend_object=core$adapter_fit,predictors=core$predictors,target=spec@task@target)
+  ids<-if(length(primary_id))test[[primary_id]] else split@test_index
   pred_result<-PredictionResult(meta=meta,row_ids=ids,estimate=core$estimate,truth=core$truth,probabilities=core$probabilities,response_scale=if(spec@task@kind %in% c("binary","multiclass"))"class_probability" else "response",intervals=NULL,distribution=core$distribution,calibration=core$calibration)
   diag<-smf_diagnose_fit(fit_result,pred_result); duration<-proc.time()[[3]]-started
   manifest<-RunManifest(run_id=meta@run_id,created_at=meta@created_at,package_version=meta@package_version,R_version=R.version.string,platform=R.version$platform,architecture=R.version$arch,dependency_versions=.smf_dependency_versions(),backend=spec@model@engine,backend_version=meta@backend_version,rng_kind=RNGkind(),seed=as.integer(spec@reproducibility@seed),data_hash=meta@data_hash,schema_hash=smf_hash(list(names=names(data),classes=vapply(data,class,character(1)))),spec_hash=meta@spec_hash,split_hash=split@hash,preprocessing_hash=smf_hash(smf_preprocess_provenance(core$preprocessor)),model_spec=smf_to_list(spec@model),metrics=core$metrics,warnings=all_warnings,hardware=.smf_hardware_info(),duration_seconds=as.numeric(duration))
